@@ -1,3 +1,4 @@
+from collections import Counter
 import logging
 import sqlite3
 import threading
@@ -20,6 +21,20 @@ try:
 except ImportError as e:
     logging.error(f"Import error in report_processor.py: {e}")
     raise
+
+
+def include_rejections(result, rejected):
+    """Account for files rejected before the processor saw them."""
+    if rejected:
+        result["skipped_count"] = result.get("skipped_count", 0) + len(rejected)
+        result["skipped_details"] = rejected + result.get("skipped_details", [])
+
+    result.setdefault("errors", []).extend(
+        f"{item['filename']}: {item['reason']}"
+        for item in result.get("skipped_details", [])
+        if item["reason"] != "Đã được xử lý trước đó"
+    )
+    return result
 
 
 class ReportProcessor:
@@ -89,7 +104,16 @@ class ReportProcessor:
         self.last_processing_error = None
         wb = None
         try:
-            wb = openpyxl.load_workbook(filepath, data_only=True)
+            # Use the workbook content, including OOXML saved with an .xls suffix.
+            if filepath.suffix.lower() == ".xls":
+                with filepath.open("rb") as stream:
+                    if stream.read(4) != bytes.fromhex("504b0304"):
+                        self.last_processing_error = "Legacy XLS format. Save as XLSX before importing."
+                        return False
+                    stream.seek(0)
+                    wb = openpyxl.load_workbook(stream, data_only=True)
+            else:
+                wb = openpyxl.load_workbook(filepath, data_only=True)
             ws = wb.active
             extractor = DataExtractor(ws, filepath)
 
@@ -368,6 +392,7 @@ class ReportProcessor:
             "container_details_long": config.CONTAINER_MASTER_LONG_FILE,
             "container_details_wide": config.CONTAINER_MASTER_WIDE_FILE,
         }
+        con = None
         try:
             con = sqlite3.connect(db_path)
             for table_name, excel_key in table_map.items():
@@ -383,10 +408,13 @@ class ReportProcessor:
                         logging.info(
                             f"[SQLite] Đã ghi bảng '{table_name}' — {len(df_sqlite)} rows."
                         )
-            con.close()
             logging.info(f"[SQLite] Database đã được lưu tại: {db_path}")
         except Exception as e:
             logging.error(f"[SQLite] Lỗi khi ghi database: {e}", exc_info=True)
+            raise
+        finally:
+            if con is not None:
+                con.close()
 
     def _save_csv_files(self, final_dataframes: dict):
         logging.info("Bắt đầu chuyển đổi tất cả master data sang CSV...")
@@ -579,8 +607,9 @@ class ReportProcessor:
                 file_path = self.data_excel_dir / filename
                 backup_file(file_path)
                 final_df = append_df_to_excel(file_path, df, sheet_name, **kwargs)
-                if final_df is not None:
-                    final_dataframes_for_csv[filename] = final_df
+                if final_df is None:
+                    raise OSError(f"Could not save Excel report: {file_path}")
+                final_dataframes_for_csv[filename] = final_df
 
         # --- Bước 4: Ghi file CSV + SQLite ---
         self._save_csv_files(final_dataframes_for_csv)
@@ -655,7 +684,18 @@ class ReportProcessor:
         if update_progress_callback:
             update_progress_callback(0, total_files)
 
+        # The export key is the basename. Do not merge like-named files from
+        # distinct directories into the same output without a user decision.
+        basenames = Counter(p.name.casefold() for p in input_file_paths)
         for idx, filepath_obj in enumerate(input_file_paths):
+            if basenames[filepath_obj.name.casefold()] > 1:
+                self.skipped_files_count += 1
+                self.skipped_files_log.append({
+                    "filename": filepath_obj.name,
+                    "reason": "Repeated filename in batch. Process folders separately.",
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                })
+                continue
             if update_status_callback:
                 update_status_callback(f"Kiểm tra file: {filepath_obj.name}")
 
@@ -721,6 +761,8 @@ class ReportProcessor:
             )
             logging.info(f"Tổng thời gian xử lý (kể cả lỗi): {time_taken:.2f} giây")
             return {
+                "export_failed": True,
+                "errors": [f"Export failed: {e_agg}"],
                 "message": f"Lỗi nghiêm trọng khi tổng hợp/lưu dữ liệu: {e_agg}",
                 "time_taken": time_taken,
                 "processed_count": self.processed_files_count,

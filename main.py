@@ -38,7 +38,7 @@ except ImportError:
 try:
     import config
     from utils.logger_setup import setup_logging, log_error_details, log_session_end  # noqa: F401
-    from report_processor import ReportProcessor
+    from report_processor import ReportProcessor, include_rejections
     from utils.file_utils import is_file_locked, setup_project_directories
     from utils.watcher import Watcher
     from utils.scheduler import TaskScheduler
@@ -884,6 +884,7 @@ class App(ttkb.Window):  # type: ignore[misc]
             valid_files = []
             locked_files_log = []
             invalid_files_log = []
+            rejected = []
 
             for path in file_paths:
                 self.update_status(f"Validating file: {path.name}")
@@ -893,6 +894,7 @@ class App(ttkb.Window):  # type: ignore[misc]
                 if not is_valid:
                     logging.error(f"File path validation failed: {error}")
                     invalid_files_log.append(f"{path.name}: {error}")
+                    rejected.append({"filename": path.name, "reason": error})
                     continue
 
                 # SECURITY: Validate Excel file type and size
@@ -900,39 +902,32 @@ class App(ttkb.Window):  # type: ignore[misc]
                 if not is_valid:
                     logging.error(f"File validation failed: {error}")
                     invalid_files_log.append(f"{path.name}: {error}")
+                    rejected.append({"filename": path.name, "reason": error})
                     continue
 
                 if is_file_locked(path):
                     locked_files_log.append(path.name)
+                    rejected.append({"filename": path.name, "reason": "File locked"})
                 else:
                     valid_files.append(path)
 
-            if invalid_files_log:
-                self.after(
-                    0,
-                    lambda: messagebox.showwarning(
+            # Serialize dialogs on the Tk thread. A nested completion modal
+            # can otherwise hide the invalid-file warning for an empty batch.
+            def finish(result):
+                if invalid_files_log:
+                    messagebox.showwarning(
                         "Invalid Files",
-                        "The following files are invalid and will be skipped:\n\n"
-                        + "\n".join(invalid_files_log),
-                    ),
-                )
-
-            if locked_files_log:
-                self.after(
-                    0,
-                    lambda: messagebox.showwarning(
+                        "The following files were skipped:\n\n" + "\n".join(invalid_files_log),
+                    )
+                if locked_files_log:
+                    messagebox.showwarning(
                         "File Locked",
-                        "The following files are in use and will be skipped:\n\n"
-                        + "\n".join(locked_files_log),
-                    ),
-                )
+                        "Files in use were skipped:\n\n" + "\n".join(locked_files_log),
+                    )
+                self.on_processing_complete(include_rejections(result, rejected))
 
             if not valid_files:
-                self.after(
-                    0,
-                    self.on_processing_complete,
-                    {"message": "No valid files to process."},
-                )
+                self.after(0, finish, {"message": "No valid files to process.", "processed_count": 0})
                 return
 
             processor = ReportProcessor(output_dir)
@@ -946,7 +941,7 @@ class App(ttkb.Window):  # type: ignore[misc]
             end_total_time = time.perf_counter()
             result["time_taken"] = end_total_time - start_total_time
 
-            self.after(0, self.on_processing_complete, result)
+            self.after(0, finish, result)
 
         except Exception as e:
             error_context = {
@@ -987,10 +982,11 @@ class App(ttkb.Window):  # type: ignore[misc]
                     f"{item.get('reason', 'Unknown error')}"
                 )
             if len(processing_errors) > 10:
-                final_message += "\n- See skipped_files_log.xlsx for remaining files."
+                final_message += f"\n- {len(processing_errors) - 10} more files require review."
 
         if self.email_enabled_var.get():
-            subject = f"[TDR Processor] Processing Complete - {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+            outcome = "Export failed" if result.get("export_failed") else "Processing Complete"
+            subject = f"[TDR Processor] {outcome} - {datetime.now().strftime('%Y-%m-%d %H:%M')}"
             try:
                 port = int(self.smtp_port_var.get())
                 # Get credentials from secure storage first, fallback to session vars
@@ -1021,9 +1017,16 @@ class App(ttkb.Window):  # type: ignore[misc]
             except Exception as e:
                 logging.error(f"[Email] Lỗi không xác định khi cố gắng gửi email: {e}")
 
+        if result.get("export_failed"):
+            self.status_label.config(text="Export failed", bootstyle=WARNING)
+            messagebox.showerror("Export failed", final_message)
+            return
+
         if (
-            "error" in base_message.lower()
+            result.get("errors")
+            or "error" in base_message.lower()
             or "no data" in base_message.lower()
+            or processed_count == 0
             or processing_errors
         ):
             self.status_label.config(

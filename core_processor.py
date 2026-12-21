@@ -27,7 +27,7 @@ import shutil
 import re
 
 # Core imports - no GUI
-from report_processor import ReportProcessor
+from report_processor import ReportProcessor, include_rejections
 from utils.file_utils import setup_project_directories
 from utils.input_validator import validate_excel_file
 
@@ -70,6 +70,13 @@ def normalize_filename(filename: str) -> str:
     return normalized
 
 
+def excel_candidates(folder: Path) -> List[Path]:
+    if not folder.is_dir():
+        return []
+    return sorted(p for p in folder.iterdir() if p.is_file()
+                  and p.suffix.lower() in {".xlsx", ".xls"} and not p.name.startswith("~$"))
+
+
 def detect_and_move_duplicates(
     input_dir: Path, duplicates_folder_name: str = "duplicates"
 ) -> Tuple[List[Path], List[Path]]:
@@ -100,7 +107,7 @@ def detect_and_move_duplicates(
     duplicates_dir.mkdir(exist_ok=True)
 
     # Get all Excel files
-    excel_files = list(input_dir.glob("*.xlsx")) + list(input_dir.glob("*.xls"))
+    excel_files = excel_candidates(input_dir)
     # Filter out temp files
     excel_files = [f for f in excel_files if not f.name.startswith("~$")]
 
@@ -148,7 +155,7 @@ def detect_and_move_duplicates(
                         f"Moved duplicate file: {dup_file.name} -> {duplicates_folder_name}/"
                     )
                 except Exception as e:
-                    logging.error(f"Failed to move duplicate {dup_file.name}: {e}")
+                    raise OSError(f"Failed to move duplicate {dup_file.name}") from e
 
     if duplicate_files:
         logging.info(
@@ -176,7 +183,7 @@ def get_duplicate_report(
     if not input_dir.exists():
         return {"error": "Input directory does not exist"}
 
-    excel_files = list(input_dir.glob("*.xlsx")) + list(input_dir.glob("*.xls"))
+    excel_files = excel_candidates(input_dir)
     excel_files = [f for f in excel_files if not f.name.startswith("~$")]
 
     # Group by normalized name
@@ -229,7 +236,7 @@ def get_valid_tdr_files(input_dir: Path) -> List[Path]:
         logging.warning(f"Input directory does not exist: {input_dir}")
         return []
 
-    excel_files = list(input_dir.glob("*.xlsx")) + list(input_dir.glob("*.xls"))
+    excel_files = excel_candidates(input_dir)
 
     # Filter out temp files and validate
     valid_files = []
@@ -273,11 +280,6 @@ def process_tdr_files(
     """
     if output_dir is None:
         output_dir = Path("outputs")
-
-    # Ensure output directories exist
-    setup_project_directories(
-        Path.cwd(), ["outputs", "outputs/data_csv", "outputs/data_excel"]
-    )
 
     if not files:
         return {
@@ -346,9 +348,10 @@ def auto_process_input_folder(
                 f"[AutoProcess] Moved {len(duplicate_files)} duplicate file(s) to '{duplicates_folder_name}' folder"
             )
     else:
-        valid_files = get_valid_tdr_files(input_dir)
+        valid_files = excel_candidates(input_dir)
 
     # Step 2: Validate remaining files
+    rejected = []
     validated_files = []
     for f in valid_files:
         is_valid, error_msg = validate_excel_file(str(f))
@@ -356,17 +359,18 @@ def auto_process_input_folder(
             validated_files.append(f)
         else:
             logging.warning(f"Skipping invalid file: {f.name} - {error_msg}")
+            rejected.append({"filename": f.name, "reason": error_msg})
 
     if not validated_files:
         logging.info("[AutoProcess] No valid TDR files found in input folder")
-        return {
+        return include_rejections({
             "message": "No valid TDR files found",
             "processed_count": 0,
             "skipped_count": 0,
             "duplicate_count": len(duplicate_files),
             "duplicate_files": [f.name for f in duplicate_files],
             "errors": [],
-        }
+        }, rejected)
 
     logging.info(f"[AutoProcess] Found {len(validated_files)} valid files to process")
 
@@ -375,6 +379,7 @@ def auto_process_input_folder(
         files=validated_files, output_dir=output_dir, overwrite=overwrite
     )
 
+    include_rejections(result, rejected)
     # Add duplicate info to result
     result["duplicate_count"] = len(duplicate_files)
     result["duplicate_files"] = [f.name for f in duplicate_files]
