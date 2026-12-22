@@ -128,7 +128,7 @@ def test_replacement_with_no_qc_and_late_parser_failure(batch, monkeypatch):
     root = proc.output_dir
 
     def extract(path):
-        row = {"Filename": path.name, "Vessel Name": "DEMO", "Voyage": "001"}
+        row = {"Filename": path.name, "Vessel Name": "DEMO", "Voyage": f"{files.index(path)+1:03d}"}
         proc.all_vessel_dfs.append(pd.DataFrame([row]))
         if path == files[0] and not (root / DATABASE).exists():
             proc.all_qc_dfs.append(pd.DataFrame([{**row, "QC No.": "GC01"}]))
@@ -139,12 +139,12 @@ def test_replacement_with_no_qc_and_late_parser_failure(batch, monkeypatch):
     assert check_history(root)[0] == {p.name for p in files[:2]}
     with closing(sqlite3.connect(root / DATABASE)) as conn:
         assert conn.execute("SELECT count(*) FROM qc_productivity").fetchone() == (1,)
-    workbook(files[0], voyage="revised")
+    # Reparse the same bytes with the corrected parser (no QC).
     assert proc.process_tdr_files(files[:1], overwrite=True)["processed_count"] == 1
     assert check_history(root)[0] == {p.name for p in files[:2]}
     with closing(sqlite3.connect(root / DATABASE)) as conn:
         assert conn.execute("SELECT count(*) FROM qc_productivity").fetchone() == (0,)
-        assert conn.execute("SELECT DISTINCT Voyage FROM vessel_summary").fetchall() == [("001",)]
+        assert set(conn.execute("SELECT DISTINCT Voyage FROM vessel_summary")) == {("001",), ("002",)}
 
 
 def test_desktop_write_open_and_dashboard_share_root(batch, tmp_path, monkeypatch):

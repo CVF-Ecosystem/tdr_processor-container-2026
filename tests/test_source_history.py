@@ -213,8 +213,12 @@ def test_explicit_reprocess_does_not_claim_a_stale_digest(source, reverse):
     workbook(path, voyage="DIFFERENT")
     batch = [other, path] if reverse else [path, other]
     result = proc.process_tdr_files(batch, overwrite=True, max_workers=2)
-    assert result["processed_count"] == 2
-    assert check_history(proc.output_dir)[1] == {p.name: digest(p) for p in batch}
+    # A renamed copy of the original remains a duplicate. The new voyage gets its own key.
+    assert result["processed_count"] == result["skipped_count"] == 1
+    assert result["skipped_details"][0]["duplicate_of"] == path.name
+    hashes = check_history(proc.output_dir)[1]
+    assert len(hashes) == 2 and hashes[path.name] == digest(other)
+    assert set(hashes.values()) == {digest(p) for p in batch}
 
 
 def test_changing_copy_is_not_marked_as_already_imported(source, monkeypatch):

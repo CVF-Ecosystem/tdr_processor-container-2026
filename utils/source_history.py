@@ -45,7 +45,7 @@ def _row(columns, values, *, wide=False):
     # pivot column in batch exports. The single-file pivot omits that category.
     return tuple(sorted(
         (key, value) for key, value in cells
-        if value != "" and not (wide and value == "0" and re.search(r"_(20|40|45)$", key))
+        if key != "TDR Status" and value != "" and not (wide and value == "0" and re.search(r"_(20|40|45)$", key))
     ))
 
 

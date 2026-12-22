@@ -27,6 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
+from utils.report_versions import history_warnings
 
 # ============================================================================
 # AUTH CONFIG
@@ -136,6 +137,14 @@ def _get_db():
     except Exception as e:
         logging.warning(f"[API] Database not available: {e}. Falling back to CSV.")
         return None
+
+
+def _history_warnings():
+    try:
+        return history_warnings(Path("outputs"))
+    except Exception:
+        logging.exception("[API] Unable to inspect history warnings")
+        raise HTTPException(status_code=503, detail="Unable to verify report history. Retry later.")
 
 
 _csv_cache = {}
@@ -309,6 +318,9 @@ async def get_vessels(
     if df is None or df.empty:
         df = _load_csv_data("vessel_summary.csv")
         if df is None:
+            warnings = _history_warnings()
+            if warnings:
+                return {"count": 0, "data": [], "data_warnings": warnings, "totals_provisional": True}
             raise HTTPException(status_code=404, detail="No vessel data available")
         if operator:
             col_op = "Operator" if "Operator" in df.columns else "operator"
@@ -318,9 +330,12 @@ async def get_vessels(
             df = df[df[col_berth] == berth]
         df = df.head(limit)
 
+    warnings = _history_warnings()
     return {
         "count": len(df),
         "data": df.where(pd.notna(df), None).to_dict(orient="records"),
+        "data_warnings": warnings,
+        "totals_provisional": bool(warnings),
     }
 
 
@@ -632,6 +647,9 @@ async def get_kpi_summary(
 
     df = _load_table_df("vessel_summary", "vessel_summary.csv")
     if df.empty:
+        warnings = _history_warnings()
+        if warnings:
+            return {"total_vessels": 0, "data_warnings": warnings, "totals_provisional": True}
         raise HTTPException(status_code=404, detail="No vessel data available")
 
     # Calculate net moves/h
@@ -649,8 +667,11 @@ async def get_kpi_summary(
         above_kpi = df[df["net_moves_h"] >= kpi_target]
         below_kpi = df[df["net_moves_h"] < kpi_target]
 
+        warnings = _history_warnings()
         return {
             "kpi_target": kpi_target,
+            "data_warnings": warnings,
+            "totals_provisional": bool(warnings),
             "total_vessels": len(df),
             "above_kpi": len(above_kpi),
             "below_kpi": len(below_kpi),

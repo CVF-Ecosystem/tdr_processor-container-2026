@@ -13,6 +13,7 @@ import time as time_module  # Use 'time_module' to avoid naming conflict with da
 from typing import Dict, List, Optional, Any
 
 from utils.output_store import OutputBusyError, check_history, digest, output_lock, stage_outputs
+from utils.report_versions import Versions, backfill, history_warnings, saved_at, voyage
 from utils.source_history import matches_legacy, read_legacy_rows
 
 try:
@@ -67,6 +68,8 @@ class ReportProcessor:
         self.last_processing_error: Optional[str] = None
         self.retryable_input = False
         self.source_hashes: dict[str, str] = {}
+        self.versions = None
+        self.backfilled = {}
 
         # Thread safety: prevent concurrent processing runs from corrupting shared state
         self._processing_lock: threading.Lock = threading.Lock()
@@ -377,6 +380,12 @@ class ReportProcessor:
             con = sqlite3.connect(db_path)
             # Publish one self-contained SQLite file, even for legacy WAL-mode input.
             con.execute("PRAGMA journal_mode=DELETE")
+            con.execute("CREATE TABLE IF NOT EXISTS _tdr_sources (filename TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
+            if self.versions:
+                self.versions.snapshot(con)
+                for alias, stamp in self.backfilled.items():
+                    if alias not in self.versions.removed:
+                        backfill(con, alias, self.source_hashes[alias], stamp)
             for table_name, excel_key in table_map.items():
                 if (
                     excel_key in final_dataframes
@@ -391,7 +400,6 @@ class ReportProcessor:
                             f"[SQLite] Đã ghi bảng '{table_name}' — {len(df_sqlite)} rows."
                         )
             with con:
-                con.execute("CREATE TABLE IF NOT EXISTS _tdr_sources (filename TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
                 con.executemany("INSERT OR REPLACE INTO _tdr_sources VALUES (?, ?)", self.source_hashes.items())
             logging.info(f"[SQLite] Database đã được lưu tại: {db_path}")
         except Exception as e:
@@ -574,11 +582,13 @@ class ReportProcessor:
             and not self.all_delay_dfs
             and not self.all_container_long_dfs
         ):
-            if self.source_hashes:
-                # Only verified legacy digests are new. Do not regenerate historical rows.
+            if self.source_hashes or (self.versions and self.versions.archive):
+                # Only verified metadata and inactive revisions are new. Do not regenerate historical rows.
                 with stage_outputs(self.output_dir) as work:
                     staged = ReportProcessor(output_dir=work)
                     staged.source_hashes = self.source_hashes
+                    staged.versions = self.versions
+                    staged.backfilled = self.backfilled
                     staged._save_sqlite({})
             self._save_skipped_log()
             if self.skipped_files_count > 0 and self.processed_files_count == 0:
@@ -597,34 +607,85 @@ class ReportProcessor:
             return "Không có dữ liệu mới hợp lệ nào được trích xuất."
 
         output_map_excel = self._report_frames()
+        self._publish_reports(output_map_excel)
+        self._save_skipped_log()
+        msg = f"Xử lý hoàn tất!\nĐã cập nhật dữ liệu vào thư mục:\n{self.data_excel_dir}"
+        if self.skipped_files_count > 0:
+            msg += f"\nĐã bỏ qua {self.skipped_files_count} file (xem chi tiết trong skipped_files_log.xlsx)."
+        return msg
+
+    def _publish_reports(self, output_map_excel):
         final_df_vessel = output_map_excel[config.VESSEL_MASTER_FILE][0]
+        replacing = set(final_df_vessel["Filename"])
+        if self.versions:
+            replacing.update(self.versions.removed)
 
         # Build every output on the same volume, preserving the live reports on failure.
         with stage_outputs(self.output_dir) as work:
             staged = ReportProcessor(output_dir=work)
             staged.source_hashes = self.source_hashes
+            staged.versions = self.versions
+            staged.backfilled = self.backfilled
             final_dataframes_for_csv = {}
-            for filename, (df, sheet_name, kwargs) in output_map_excel.items():
+            def stamp(frame):
+                if self.versions:
+                    self.versions.stamp_summary(frame, final_dataframes_for_csv.get(config.QC_MASTER_FILE, pd.DataFrame()))
+            for filename in sorted(output_map_excel, key=lambda k: k == config.VESSEL_MASTER_FILE):
+                df, sheet_name, kwargs = output_map_excel[filename]
                 file_path = staged.data_excel_dir / filename
                 if df is not None and (not df.empty or file_path.exists()):
                     backup_file(self.data_excel_dir / filename)
                     final_df = append_df_to_excel(
                         file_path, df, sheet_name, strict=True,
-                        replace_filenames=final_df_vessel["Filename"].unique(), **kwargs,
+                        prepare_report=stamp if filename == config.VESSEL_MASTER_FILE else None,
+                        replace_filenames=replacing, **kwargs,
                     )
                     if final_df is None:
                         raise OSError(f"Could not save Excel report: {filename}")
                     final_dataframes_for_csv[filename] = final_df
             staged._save_csv_files(final_dataframes_for_csv)
             staged._save_sqlite(final_dataframes_for_csv)
-        self._save_skipped_log()
 
-        msg = (
-            f"Xử lý hoàn tất!\nĐã cập nhật dữ liệu vào thư mục:\n{self.data_excel_dir}"
-        )
-        if self.skipped_files_count > 0:
-            msg += f"\nĐã bỏ qua {self.skipped_files_count} file (xem chi tiết trong skipped_files_log.xlsx)."
-        return msg
+    def revision_choices(self):
+        """Read-only proposals for pre-existing duplicates. Never choose on upgrade."""
+        _, hashes = check_history(self.output_dir)
+        return Versions(self.output_dir, hashes).choices()
+
+    def resolve_revisions(self, selections):
+        """One explicit confirmation for a list of (group fingerprint, winning alias)."""
+        with output_lock(self.output_dir):
+            _, hashes = check_history(self.output_dir)
+            staged = ReportProcessor(output_dir=self.output_dir)
+            versions = staged.versions = Versions(self.output_dir, hashes)
+            choices = {g["group"]: g for g in versions.choices()}
+            for token, winner in selections.items():
+                group = choices.get(token)
+                if not group or winner not in group["aliases"]:
+                    raise ValueError("Danh sách báo cáo đã thay đổi. Cần đối chiếu lại.")
+                for alias in group["aliases"]:
+                    if alias != winner:
+                        versions.removed[alias] = versions.live[alias]
+                        versions.messages.append(f"Đã thay {alias} bằng {winner}.")
+            if versions.removed:
+                mapping = {book: (pd.DataFrame(columns=["Filename"]), sheet, opts)
+                           for book, (_, sheet, opts) in staged._report_frames().items()}
+                staged._publish_reports(mapping)
+            return versions.messages
+
+    def restore_report(self, report_id):
+        """Explicit restore, never invoked by an ordinary import or by Watch."""
+        with output_lock(self.output_dir):
+            _, hashes = check_history(self.output_dir)
+            staged = ReportProcessor(output_dir=self.output_dir)
+            staged.versions = Versions(self.output_dir, hashes)
+            frames = staged.versions.restore(report_id)
+            for ver in staged.versions.added.values():
+                if ver.sha256:
+                    staged.source_hashes[ver.alias] = ver.sha256
+            mapping = {book: (frames.get(book, pd.DataFrame()), sheet, opts)
+                       for book, (_, sheet, opts) in staged._report_frames().items()}
+            staged._publish_reports(mapping)
+            return staged.versions.messages
 
     def _groups(self):
         return (self.all_vessel_dfs, self.all_qc_dfs, self.all_qc_operator_dfs,
@@ -714,8 +775,6 @@ class ReportProcessor:
         if update_progress_callback:
             update_progress_callback(0, total_files)
 
-        # The export key is the basename. Do not merge like-named files from
-        # distinct directories into the same output without a user decision.
         def skip(path, reason, **details):
             self.skipped_files_count += 1
             self.skipped_files_log.append({
@@ -730,143 +789,145 @@ class ReportProcessor:
             except OSError:
                 return False
 
-        # Same basename in separate folders is ambiguous unless the bytes agree.
-        # Preselect one path per group so parallel tasks never share an export key.
-        groups_by_name = {}
-        for path in input_file_paths:
-            groups_by_name.setdefault(path.name.casefold(), []).append(path)
-        candidates = []
-        grouped_hashes = {}
-        for paths in groups_by_name.values():
-            if len(paths) > 1:
-                try:
-                    contents = {digest(path) for path in paths}
-                except OSError as exc:
-                    for path in paths:
-                        skip(path, str(exc), retryable=True)
-                    continue
-                if len(contents) != 1:
-                    for path in paths:
-                        skip(path, "Repeated filename in batch. Process folders separately.")
-                    continue
-                grouped_hashes[paths[0]] = contents.pop()
-                for path in paths[1:]:
-                    skip(path, f"Trùng nội dung với {paths[0].name}. Chỉ tính một lần.",
-                         duplicate_of=paths[0].name)
-            candidates.append(paths[0])
-
-        # Verify pre-fingerprint names first, even if a renamed copy sorts earlier.
-        legacy = {
-            p.name for p in candidates
-            if not overwrite and p.name in existing_filenames and p.name not in hashes
-        }
-        history = read_legacy_rows(self.output_dir, legacy) if legacy else {}
+        # Resolve verified originals before renamed copies. The source name alone
+        # never authorizes deleting an earlier voyage.
+        versions = self.versions = Versions(self.output_dir, hashes)
+        self.backfilled = {}
+        legacy = existing_filenames - hashes.keys()
+        verify = {p.name for p in input_file_paths if p.name in legacy}
+        history = read_legacy_rows(self.output_dir, verify) if verify else {}
         known = {value: name for name, value in sorted(hashes.items())}
-        # Apply explicit reprocessing of known sources before judging new copies
-        # against the set that will remain after publication.
-        ordered = sorted(candidates, key=lambda path: (
-            path.name not in legacy, path.name not in existing_filenames,
-        ))
-        futures = {}
+        retired = {v.sha256: v for v in versions.retired.values() if v.sha256}
+        ordered = sorted(input_file_paths, key=lambda p: (p.name not in legacy, p.name not in existing_filenames))
+        incoming = []
+        seen = {}
+        tasks = {}
         if pool:
-            futures = {
-                path: pool.submit(self._parse_isolated, path)
-                for path in ordered
-                if overwrite or path.name not in existing_filenames
-            }
-        for idx, filepath_obj in enumerate(ordered):
+            for idx, path in enumerate(ordered):
+                if overwrite or path.name not in existing_filenames:
+                    tasks[idx] = pool.submit(self._parse_isolated, path)
+
+        def accept(report, worker):
+            for dest, group in zip(self._groups(), worker._groups()):
+                for frame in group:
+                    if not frame.empty:
+                        frame["Filename"] = report.alias
+                    dest.append(frame)
+            if report.sha256:
+                self.source_hashes[report.alias] = report.sha256
+            self.processed_files_count += 1
+
+        for idx, path in enumerate(ordered):
             if idx and update_progress_callback:
                 update_progress_callback(idx, total_files)
-            name = filepath_obj.name
-            if filepath_obj in grouped_hashes and not unchanged(filepath_obj, grouped_hashes[filepath_obj]):
-                skip(filepath_obj, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
-                continue
+            name = path.name
             if update_status_callback:
                 update_status_callback(f"Kiểm tra file: {name}")
-
-            if name in legacy:
-                worker, valid, fingerprint = self._parse_isolated(filepath_obj)
-                matched = valid and matches_legacy(name, worker._report_frames(), history)
-                if valid and not unchanged(filepath_obj, fingerprint):
-                    skip(filepath_obj, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
-                    continue
-                if matched:
-                    self.source_hashes[name] = fingerprint
-                    known.setdefault(fingerprint, name)
-                    skip(filepath_obj, "Đã được xử lý trước đó")
+            parsed = tasks[idx].result() if idx in tasks else None
+            try:
+                fingerprint = parsed[2] if parsed else (digest(path) if path.is_file() else None)
+            except OSError as exc:
+                skip(path, str(exc), retryable=isinstance(exc, PermissionError))
+                continue
+            previous = known.get(fingerprint)
+            same = previous and versions.live[previous].source_name == name
+            if fingerprint in seen or (previous and not (overwrite and same)) or fingerprint in retired:
+                if not unchanged(path, fingerprint):
+                    skip(path, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
+                elif fingerprint in seen:
+                    other = seen[fingerprint]
+                    skip(path, f"Trùng nội dung với {other}. Chỉ tính một lần.", duplicate_of=other)
+                elif same:
+                    if not versions.live[previous].modified:
+                        stamp = saved_at(path)
+                        if stamp and unchanged(path, fingerprint):
+                            self.source_hashes[previous] = fingerprint
+                            self.backfilled[previous] = versions.live[previous].modified = stamp
+                    skip(path, "Đã được xử lý trước đó")
+                elif previous:
+                    skip(path, f"Trùng nội dung với {previous}. Chỉ tính một lần.", duplicate_of=previous)
                 else:
-                    skip(filepath_obj, "Hồ sơ cũ chưa có mã đối chiếu. Nội dung khác hoặc chưa đọc được.",
-                         retryable=worker.retryable_input)
-                continue
-
-            if pool and filepath_obj in futures:
-                worker, success, fingerprint = futures.pop(filepath_obj).result()
-            else:
-                try:
-                    fingerprint = digest(filepath_obj) if filepath_obj.is_file() else None
-                except OSError as exc:
-                    skip(filepath_obj, str(exc), retryable=isinstance(exc, PermissionError))
-                    continue
-
-            if fingerprint in known:
-                if not unchanged(filepath_obj, fingerprint):
-                    skip(filepath_obj, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
-                    continue
-                previous = known[fingerprint]
-                reason = ("Đã được xử lý trước đó" if previous == name
-                          else f"Trùng nội dung với {previous}. Chỉ tính một lần.")
-                skip(filepath_obj, reason, duplicate_of=previous)
-                continue
-            if not overwrite and name in existing_filenames:
-                skip(filepath_obj, "Trùng tên nhưng nội dung đã thay đổi. Kiểm tra trước khi xử lý lại.")
+                    skip(path, f"Bản đã lưu trong lịch sử của {retired[fingerprint].source_name}. Muốn lấy lại, dùng chức năng phục hồi riêng.")
                 continue
 
             if update_status_callback:
-                update_status_callback(
-                    f"✅Processing...: {filepath_obj.name} ({idx+1}/{total_files})"
-                )
-
-            # A late parser failure must not leave a vessel row in another file's batch.
-            groups = self._groups()
-            sizes = [len(group) for group in groups]
-            self.retryable_input = False
-            self.last_processing_error = None
-            if pool:
-                self.retryable_input = worker.retryable_input
-                self.last_processing_error = worker.last_processing_error
-                if success:
-                    for dest, source in zip(groups, worker._groups()):
-                        dest.extend(source)
+                update_status_callback(f"Processing...: {name} ({idx+1}/{total_files})")
+            if parsed:
+                worker, success, fingerprint = parsed
             else:
-                success = self._process_single_file(filepath_obj)
-            if success and fingerprint is not None:
-                success = unchanged(filepath_obj, fingerprint)
-                if not success:
-                    self.last_processing_error = "Tệp thay đổi trong lúc đọc. Hãy thử lại."
-                    self.retryable_input = True
-            if success:
-                if fingerprint is not None:
-                    old = hashes.get(name)
-                    if old and known.get(old) == name:
-                        del known[old]
-                        for other, content in hashes.items():
-                            if content == old and other != name and other not in self.source_hashes:
-                                known[old] = other
-                                break
-                    self.source_hashes[name] = fingerprint
+                # Keep the single-file parser on this instance for local hooks.
+                worker = ReportProcessor(input_dir=self.input_dir, output_dir=self.output_dir)
+                sizes = [len(group) for group in self._groups()]
+                self.retryable_input = False
+                self.last_processing_error = None
+                success = self._process_single_file(path)
+                worker.retryable_input = self.retryable_input
+                worker.last_processing_error = self.last_processing_error
+                for src, dest, size in zip(self._groups(), worker._groups(), sizes):
+                    dest.extend(src[size:])
+                    del src[size:]
+            modified = saved_at(path) if success else None
+            if success and fingerprint and not unchanged(path, fingerprint):
+                skip(path, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
+                continue
+            if name in legacy:
+                current = versions.live[name]
+                if success and matches_legacy(name, worker._report_frames(), history):
+                    current.sha256 = self.source_hashes[name] = fingerprint
+                    current.modified = modified
+                    self.backfilled[name] = modified
                     known[fingerprint] = name
-                self.processed_files_count += 1
+                    if not overwrite:
+                        skip(path, "Đã được xử lý trước đó")
+                        continue
+                    previous = name
+                    same = True
+                else:
+                    skip(path, "Hồ sơ cũ chưa có mã đối chiếu. Nội dung khác hoặc chưa đọc được.",
+                         retryable=worker.retryable_input)
+                    continue
+            if not success or not worker.all_vessel_dfs:
+                reason = worker.last_processing_error or "Lỗi trong quá trình xử lý (xem tdr_processor.log)"
+                if name in existing_filenames:
+                    reason = "Nội dung đã thay đổi. " + reason
+                skip(path, reason, retryable=worker.retryable_input)
+                continue
+            trip = voyage(worker.all_vessel_dfs[0].iloc[0])
+            if fingerprint:
+                seen[fingerprint] = name
+            if same:
+                current = versions.live[previous]
+                if current.trip != trip:
+                    skip(path, "Bộ đọc xác định chuyến khác trước. Cần đối chiếu.")
+                    continue
+                current.modified = modified
+                versions.added[previous] = current
+                accept(current, worker)
             else:
-                for group, size in zip(groups, sizes):
-                    del group[size:]
-                skip(filepath_obj, self.last_processing_error or "Lỗi trong quá trình xử lý (xem tdr_processor.log)",
-                     retryable=self.retryable_input)
+                incoming.append((versions.new(name, fingerprint, modified, trip), path, worker))
 
+        for report, worker in versions.choose(incoming, skip):
+            # A newer revision in this batch supersedes a same-byte reprocess.
+            for alias in [k for k, v in versions.removed.items() if v.trip == report.trip and k in self.source_hashes]:
+                self.source_hashes.pop(alias)
+                for group in self._groups():
+                    group[:] = [f for f in group if f.empty or f.iloc[0]["Filename"] != alias]
+                if alias != report.alias:
+                    versions.added.pop(alias, None)
+            accept(report, worker)
         if update_progress_callback and total_files:
             update_progress_callback(total_files, total_files)
 
         try:
             result_message = self._aggregate_and_save_data()
+            if versions.messages:
+                result_message += "\n" + "\n".join(versions.messages)
+            try:
+                coverage = history_warnings(self.output_dir)
+            except (sqlite3.Error, OSError):
+                coverage = [{"filename": "", "reason": "Chưa xác minh đủ chi tiết."}]
+            if coverage:
+                result_message += "\nTổng tạm tính. Cần đối chiếu " + ", ".join(dict.fromkeys(c["filename"] for c in coverage))
             end_total_time = time_module.perf_counter()
             time_taken = end_total_time - start_total_time
 
@@ -876,6 +937,8 @@ class ReportProcessor:
 
             return {
                 "message": result_message,
+                "replacements": versions.messages,
+                "data_warnings": coverage,
                 "time_taken": time_taken,
                 "processed_count": self.processed_files_count,
                 "skipped_count": self.skipped_files_count,

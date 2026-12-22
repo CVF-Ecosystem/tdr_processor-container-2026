@@ -159,7 +159,53 @@ def _recover_sqlite(root):
     _cleanup(backup)
 
 
-def _restore(root):
+def _only_journal_header_changed(db, saved):
+    # Opening a read-only consumer that requests WAL increments the SQLite
+    # change counter, version-valid-for and library version in page one.
+    with db.open("rb") as current, saved.open("rb") as original:
+        a, b = current.read(100), original.read(100)
+        if len(a) != 100 or len(b) != 100 or a[:18] != b[:18] or a[20:24] != b[20:24] or a[28:92] != b[28:92]:
+            return False
+        while True:
+            chunk = current.read(1024 * 1024)
+            if chunk != original.read(1024 * 1024):
+                return False
+            if not chunk:
+                return True
+
+
+def _recover_interrupted(root):
+    # A reader can switch the old DB to WAL while a batch is being published.
+    # When the main file is still the old one, keep it locked and in place.
+    pending = root / PENDING
+    db = root / DATABASE
+    saved = pending / "old" / DATABASE
+    if not _sidecars(root):
+        # Even a clean reader exit can leave the WAL-mode header behind.
+        if (not db.is_file() or not saved.is_file() or saved.resolve() != saved.absolute()
+                or digest(db) == digest(saved) or not _only_journal_header_changed(db, saved)):
+            return _restore(root)
+    wal, _, journal = (root / path for path in SQLITE_SIDECARS)
+    if journal.exists() or not db.is_file() or not saved.is_file() or saved.resolve() != saved.absolute():
+        raise OutputBusyError(INCOMPLETE)
+    if wal.exists() and wal.stat().st_size:
+        raise OutputBusyError("Còn giao dịch SQLite cần đối chiếu. Giữ nguyên cả bộ kết quả.")
+    if not _only_journal_header_changed(db, saved):
+        raise OSError(INCOMPLETE)
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=0)) as conn:
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+            conn.execute("BEGIN IMMEDIATE")
+            if (wal.exists() and wal.stat().st_size) or conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise OutputBusyError(INCOMPLETE)
+            _restore(root, locked_old=True)
+            conn.rollback()
+    except sqlite3.Error as exc:
+        raise OutputBusyError("Kho SQLite đang bận hoặc chưa đọc được. Giữ nguyên thư mục kết quả.") from exc
+
+
+def _restore(root, *, locked_old=False):
     pending = root / PENDING
     if pending.is_symlink() or pending.resolve() != pending.absolute():
         raise OSError(INCOMPLETE)
@@ -173,12 +219,19 @@ def _restore(root):
     # Never follow a path from a manifest outside the fixed output list.
     if not isinstance(manifest, dict) or not manifest or not manifest.keys() <= {p.as_posix() for p in TARGETS}:
         raise OSError(INCOMPLETE)
+    if locked_old and DATABASE.as_posix() not in manifest:
+        raise OSError(INCOMPLETE)
     changes = []
     for name, hashes in manifest.items():
         if not isinstance(hashes, list) or len(hashes) != 2:
             raise OSError(INCOMPLETE)
         before, after = hashes
         dest = root / name
+        if locked_old and dest == root / DATABASE:
+            saved = pending / "old" / DATABASE
+            if digest(saved) != before or not _only_journal_header_changed(dest, saved):
+                raise OSError(INCOMPLETE)
+            continue
         current = digest(dest) if dest.exists() else None
         if current == before:
             continue
@@ -245,8 +298,7 @@ def recover_pending(root):
     with _writer_lock(root):
         _check_paths(root)
         if _has_pending(root):
-            _require_closed_database(root)
-            _restore(root)
+            _recover_interrupted(root)
 
 
 @contextmanager
@@ -256,8 +308,7 @@ def output_lock(root):
     with _writer_lock(root):
         _check_paths(root)
         if _has_pending(root):
-            _require_closed_database(root)
-            _restore(root)
+            _recover_interrupted(root)
         _recover_sqlite(root)
         yield
 

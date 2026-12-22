@@ -22,7 +22,7 @@ def batch(tmp_path, monkeypatch):
     p = ReportProcessor(output_dir=tmp_path / "out")
     files = [tmp_path / "first.xlsx", tmp_path / "second.xlsx"]
     for path in files:
-        workbook(path)
+        workbook(path, voyage=path.stem)
     # Editing workbook metadata changes its digest without changing parsed rows.
     with closing(openpyxl.load_workbook(files[1])) as book:
         book.properties.description = "Distinct TDR source"
@@ -258,3 +258,33 @@ def test_previous_interrupted_sqlite_backup_does_not_block_wal_recovery(batch):
     assert not list(root.glob(store.WAL_BACKUP + "-*"))
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute("SELECT count(*) FROM recovered_after_restart").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("divergent", [False, True])
+def test_pending_with_reader_wal_before_db_swap(batch, monkeypatch, divergent):
+    proc, files = batch
+    root = proc.output_dir
+    replace = Path.replace
+
+    def stop(src, dest):
+        if dest == root / store.DATABASE and "new" in src.parts:
+            raise KeyboardInterrupt
+        return replace(src, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", stop)
+        with pytest.raises(KeyboardInterrupt):
+            proc.process_tdr_files(files[1:])
+    db = root / store.DATABASE
+    _leave_wal(db, "CREATE TABLE extra(id)" if divergent else "SELECT * FROM vessel_summary")
+    if divergent:
+        before = _snapshot(root)
+        with pytest.raises(store.OutputBusyError):
+            store.recover_pending(root)
+        assert _snapshot(root) == before and (root / store.PENDING).exists()
+        return
+    store.recover_pending(root)
+    assert not (root / store.PENDING).exists()
+    assert store.check_history(root)[0] == {files[0].name}
+    assert proc.process_tdr_files(files[1:])["processed_count"] == 1
+    assert proc.process_tdr_files(files[1:])["processed_count"] == 0

@@ -28,6 +28,7 @@ def append_df_to_excel(
     time_cols_to_format=None,
     strict=False,
     replace_filenames=None,
+    prepare_report=None,
     **kwargs,
 ) -> pd.DataFrame | None:
     """
@@ -82,7 +83,7 @@ def append_df_to_excel(
     )
     if not df_existing.empty and "Filename" in df_existing.columns:
         before_count = len(df_existing)
-        df_cleaned = df_existing[~df_existing["Filename"].isin(filenames_to_update)]
+        df_cleaned = df_existing[~df_existing["Filename"].isin(filenames_to_update)].copy()
         after_count = len(df_cleaned)
         if before_count > after_count:
             logging.info(
@@ -121,6 +122,8 @@ def append_df_to_excel(
         df_cleaned if df_to_append.empty
         else pd.concat([df_cleaned, df_to_append], ignore_index=True)
     )
+    if prepare_report is not None:
+        prepare_report(df_final)
     logging.info(f"Sau khi nối, tổng số dòng cuối cùng là {len(df_final)}.")
 
     # Bước 4: Ghi đè hoàn toàn file với dữ liệu đã được làm sạch

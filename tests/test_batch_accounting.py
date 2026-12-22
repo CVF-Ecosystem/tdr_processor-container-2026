@@ -49,7 +49,12 @@ def test_two_folders_keep_their_own_exports(tmp_path):
         workbook(path, voyage=name)
         inputs.append(path)
     merged = ReportProcessor(output_dir=tmp_path / "merged").process_tdr_files(inputs)
-    assert merged["processed_count"] == 0 and merged["skipped_count"] == 2
+    assert merged["processed_count"] == 2 and merged["skipped_count"] == 0
+    import csv
+    with (tmp_path / "merged/data_csv/vessel_summary.csv").open(encoding="utf-8-sig") as stream:
+        rows = list(csv.DictReader(stream))
+    assert {r["Voyage"] for r in rows} == {"01", "02"}
+    assert len({r["Filename"] for r in rows}) == 2
     batches = process_folders(src, out)
     assert set(batches) == {"01", "02"}
     for name, result in batches.items():

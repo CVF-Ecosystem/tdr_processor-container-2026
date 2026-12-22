@@ -28,6 +28,7 @@ from flask import Flask, jsonify, send_from_directory
 
 from config import APP_VERSION
 from utils.output_store import PENDING, recover_pending
+from utils.report_versions import history_warnings
 from data_schema import find_tdr_datetime_issues, normalize_vessel_name
 
 # ─── Config ──────────────────────────────────────────────────────────────────
@@ -851,7 +852,14 @@ def api_data():
     cache = _API_CACHE
     if (cache.get("version") == version and cache["data"] is not None
             and (now - cache["timestamp"]) < 30.0):
-        return jsonify(cache["data"])
+        try:
+            warnings = history_warnings(DB_PATH.parent)
+        except Exception:
+            app.logger.exception("Unable to inspect history warnings")
+            return _reports_busy()
+        cached = dict(cache["data"], dataWarnings=warnings)
+        cached["meta"] = dict(cached["meta"], totalsProvisional=bool(warnings))
+        return jsonify(cached)
 
     df_vessel = _load_table("vessel_summary")
     df_vessel, date_quality_issues = _filter_invalid_vessel_dates(df_vessel)
@@ -887,6 +895,11 @@ def api_data():
         if not dates.empty:
             report_date = dates.max().strftime("%Y-%m-%d")
 
+    try:
+        warnings = history_warnings(DB_PATH.parent)
+    except Exception:
+        app.logger.exception("Unable to inspect history warnings")
+        return _reports_busy()
     data = {
         "vessels": vessels,
         "qc": qc_data,
@@ -899,6 +912,7 @@ def api_data():
         "spark": spark,
         "feed": feed,
         "dataQualityIssues": date_quality_issues,
+        "dataWarnings": warnings,
         "meta": {
             "kpiTarget": KPI_TARGET,
             "version": APP_VERSION,
@@ -909,6 +923,7 @@ def api_data():
             "qcOperatorCount": len(qc_op_data),
             "delayCount": len(delays),
             "dataQualityIssueCount": len(date_quality_issues),
+            "totalsProvisional": bool(warnings),
         },
     }
 
