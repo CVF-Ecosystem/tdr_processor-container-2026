@@ -1,0 +1,20 @@
+# Do not embed an operator's settings or report history in application images.
+.git
+.venv
+venv
+build
+dist
+**/__pycache__
+**/.env
+**/.env.*
+**/app_settings.json
+**/credentials.json
+**/secrets.json
+**/data_input
+**/outputs
+**/backup
+**/*.log
+**/*.db
+**/*.db-*
+**/*.xls
+**/*.xlsx

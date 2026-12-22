@@ -26,6 +26,8 @@ def append_df_to_excel(
     index=False,
     datetime_cols_to_format=None,
     time_cols_to_format=None,
+    strict=False,
+    replace_filenames=None,
     **kwargs,
 ) -> pd.DataFrame | None:
     """
@@ -36,7 +38,7 @@ def append_df_to_excel(
         f"Bắt đầu quy trình ghi an toàn cho file: {filename_path_obj.name}, Sheet: {sheet_name_str}"
     )
 
-    if df_to_append.empty:
+    if df_to_append.empty and replace_filenames is None:
         logging.info(f"Không có dữ liệu mới để ghi vào '{sheet_name_str}'. Bỏ qua.")
         if filename_path_obj.exists():
             try:
@@ -52,22 +54,32 @@ def append_df_to_excel(
     if filename_path_obj.exists():
         try:
             df_existing = pd.read_excel(
-                filename_path_obj, sheet_name=sheet_name_str, engine="openpyxl"
+                filename_path_obj, sheet_name=sheet_name_str, engine="openpyxl",
+                **({
+                    "dtype": {"Filename": str, "Voyage": str, "QC No.": str},
+                    "keep_default_na": False, "na_values": [""],
+                } if strict else {}),
             )
             logging.info(
                 f"Đã đọc {len(df_existing)} dòng cũ từ sheet '{sheet_name_str}'."
             )
         except ValueError:
+            if strict:
+                raise
             logging.info(
                 f"Sheet '{sheet_name_str}' không tồn tại trong file. Sẽ tạo sheet mới."
             )
         except Exception as e:
+            if strict:
+                raise
             logging.warning(
                 f"Không thể đọc file '{filename_path_obj.name}'. Sẽ tạo file mới. Lỗi: {e}"
             )
 
     # Bước 2: Xóa tất cả các dòng thuộc về các file đang được xử lý
-    filenames_to_update = df_to_append["Filename"].unique()
+    filenames_to_update = (
+        df_to_append["Filename"].unique() if replace_filenames is None else replace_filenames
+    )
     if not df_existing.empty and "Filename" in df_existing.columns:
         before_count = len(df_existing)
         df_cleaned = df_existing[~df_existing["Filename"].isin(filenames_to_update)]
@@ -105,7 +117,10 @@ def append_df_to_excel(
     # <<< KẾT THÚC BƯỚC PHÒNG VỆ >>>
 
     # Bước 3: Nối dữ liệu mới vào DataFrame đã được làm sạch
-    df_final = pd.concat([df_cleaned, df_to_append], ignore_index=True)
+    df_final = (
+        df_cleaned if df_to_append.empty
+        else pd.concat([df_cleaned, df_to_append], ignore_index=True)
+    )
     logging.info(f"Sau khi nối, tổng số dòng cuối cùng là {len(df_final)}.")
 
     # Bước 4: Ghi đè hoàn toàn file với dữ liệu đã được làm sạch

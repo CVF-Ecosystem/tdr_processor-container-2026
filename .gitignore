@@ -60,7 +60,7 @@ htmlcov/
 .env.*.secret
 secrets.json
 credentials.json
-app_settings.json  # If contains credentials
+app_settings.json
 *.pem
 *.key
 *.cert

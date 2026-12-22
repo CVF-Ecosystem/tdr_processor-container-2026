@@ -11,6 +11,7 @@ Auth: Set TDR_API_TOKEN env var before running.
       For local dev without token: TDR_AUTH_DISABLED=true
 """
 
+from contextlib import closing
 import functools
 import hmac
 import os
@@ -25,6 +26,7 @@ import pandas as pd
 from flask import Flask, jsonify, send_from_directory
 
 from config import APP_VERSION
+from utils.output_store import PENDING
 from data_schema import find_tdr_datetime_issues, normalize_vessel_name
 
 # ─── Config ──────────────────────────────────────────────────────────────────
@@ -137,12 +139,12 @@ def _load_table(table: str) -> pd.DataFrame:
     """Load table from SQLite; fall back to CSV if needed."""
     if DB_PATH.exists():
         try:
-            con = sqlite3.connect(DB_PATH, check_same_thread=False)
-            # Enable WAL mode and synchronous normal to prevent race conditions
-            con.execute("PRAGMA journal_mode=WAL;")
-            con.execute("PRAGMA synchronous=NORMAL;")
-            df = pd.read_sql(f"SELECT * FROM {table}", con)  # nosec B608 # noqa: S608
-            con.close()
+            # Opening the dashboard must not switch the published database to WAL.
+            uri = DB_PATH.resolve().as_uri() + "?mode=ro"
+            if not any(Path(str(DB_PATH) + suffix).exists() for suffix in ("-wal", "-journal")):
+                uri += "&immutable=1"
+            with closing(sqlite3.connect(uri, uri=True)) as con:
+                df = pd.read_sql(f"SELECT * FROM {table}", con)  # nosec B608 # noqa: S608
             if not df.empty:
                 return _normalize_vessel_columns(df)
         except Exception as e:
@@ -267,7 +269,7 @@ def _sum_qc(df_qc: pd.DataFrame, vessel: str, voyage: str, col: str) -> float:
     mask = (df["Vessel Name"].astype(str).str.strip() == v_str) & (
         df["Voyage"].astype(str).str.strip() == voy_str
     )
-    return df[mask][col].fillna(0).sum()
+    return pd.to_numeric(df.loc[mask, col], errors="coerce").sum()
 
 
 # ─── Build helpers ────────────────────────────────────────────────────────────
@@ -341,7 +343,8 @@ def _build_qc_data(df: pd.DataFrame, delay_col: str) -> list:
         return result
 
     try:
-        grp = df.groupby(group_cols, as_index=False).agg(agg_map)
+        numeric = df[list(agg_map)].apply(pd.to_numeric, errors="coerce")
+        grp = df.assign(**numeric).groupby(group_cols, as_index=False).agg(agg_map)
     except Exception:
         grp = df
 
@@ -515,7 +518,8 @@ def _build_operators(df_vessel: pd.DataFrame) -> list:
     col = "Vessel Moves/Net Hour"
     if col not in df_vessel.columns:
         return []
-    grp = df_vessel.groupby("Operator")[col].mean().reset_index()
+    moves = pd.to_numeric(df_vessel[col], errors="coerce")
+    grp = moves.groupby(df_vessel["Operator"]).mean().reset_index()
     grp = grp.dropna().sort_values(col, ascending=False)
     result = []
     for _, row in grp.iterrows():
@@ -589,6 +593,8 @@ def _build_market_stats(df_vessel: pd.DataFrame, df_cont: pd.DataFrame) -> list:
 
     # Aggregate at Vessel/Voyage/OperationType level
     # This is small enough to send (usually ~2-4 rows per vessel: Imp/Exp)
+    quantity_cols = sorted(set(full_cols + empty_cols + s20 + s40 + s45))
+    df_cont[quantity_cols] = df_cont[quantity_cols].apply(pd.to_numeric, errors="coerce")
     df_cont["Full"] = df_cont[full_cols].sum(axis=1)
     df_cont["Empty"] = df_cont[empty_cols].sum(axis=1)
     df_cont["s20"] = df_cont[s20].sum(axis=1)
@@ -642,7 +648,8 @@ def _build_feed(
         )
     if not df_qc.empty:
         col = "Net moves/h"
-        avg = df_qc[col].mean() if col in df_qc.columns else 0
+        values = pd.to_numeric(df_qc.get(col, pd.Series(dtype=float)), errors="coerce")
+        avg = values.mean() if values.notna().any() else 0
         feed.append(
             {
                 "t": now,
@@ -652,7 +659,7 @@ def _build_feed(
         )
     if not df_delay.empty:
         total = (
-            df_delay["Duration (hrs)"].sum()
+            pd.to_numeric(df_delay["Duration (hrs)"], errors="coerce").sum()
             if "Duration (hrs)" in df_delay.columns
             else 0
         )
@@ -707,9 +714,32 @@ def assets(fn):
     return send_from_directory(APP_DIR / "assets", fn)
 
 
+def _report_version():
+    """Detect output replacement, including updates while reading multiple tables."""
+    if (DB_PATH.parent / PENDING).exists() or (CSV_DIR.parent / PENDING).exists():
+        return None
+    versions = []
+    for path in (DB_PATH, *(CSV_DIR / name for name in sorted(set(_CSV_MAP.values())))):
+        try:
+            info = path.stat()
+            versions.append((info.st_ino, info.st_mtime_ns, info.st_size))
+        except FileNotFoundError:
+            versions.append(None)
+        except OSError:
+            return None
+    return tuple(versions)
+
+
+def _reports_busy():
+    return jsonify({"error": "Report update incomplete. Retry after processing."}), 503
+
+
 @app.route("/api/meta")
 @require_token
 def api_meta():
+    version = _report_version()
+    if version is None:
+        return _reports_busy()
     df = _load_table("vessel_summary")
     df, date_quality_issues = _filter_invalid_vessel_dates(df)
     mn = mx = report_date = ""
@@ -722,6 +752,8 @@ def api_meta():
                 mn = dates.min().strftime("%Y-%m-%d")
                 mx = dates.max().strftime("%Y-%m-%d")
                 report_date = dates.max().strftime("%Y-%m-%d")
+    if version != _report_version():
+        return _reports_busy()
     return jsonify(
         {
             "version": APP_VERSION,
@@ -755,8 +787,13 @@ def api_cache_clear():
 def api_data():
     global _API_CACHE
     now = time.time()
-    if _API_CACHE["data"] is not None and (now - _API_CACHE["timestamp"]) < 30.0:
-        return jsonify(_API_CACHE["data"])
+    version = _report_version()
+    if version is None:
+        return _reports_busy()
+    cache = _API_CACHE
+    if (cache.get("version") == version and cache["data"] is not None
+            and (now - cache["timestamp"]) < 30.0):
+        return jsonify(cache["data"])
 
     df_vessel = _load_table("vessel_summary")
     df_vessel, date_quality_issues = _filter_invalid_vessel_dates(df_vessel)
@@ -817,8 +854,9 @@ def api_data():
         },
     }
 
-    _API_CACHE["data"] = data
-    _API_CACHE["timestamp"] = now
+    if version != _report_version():
+        return _reports_busy()
+    _API_CACHE = {"data": data, "timestamp": now, "version": version}
     return jsonify(data)
 
 

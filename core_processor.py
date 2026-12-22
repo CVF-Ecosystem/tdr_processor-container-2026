@@ -19,7 +19,6 @@ v3.1 additions:
 
 import logging
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import List, Optional, Callable, Dict, Any, Tuple
 from datetime import datetime
@@ -28,7 +27,6 @@ import re
 
 # Core imports - no GUI
 from report_processor import ReportProcessor, include_rejections
-from utils.file_utils import setup_project_directories
 from utils.input_validator import validate_excel_file
 
 # Default max workers for parallel processing
@@ -472,68 +470,11 @@ def process_tdr_files_parallel(
             update_progress_callback=update_progress_callback,
         )
 
-    if output_dir is None:
-        output_dir = Path("outputs")
-
-    setup_project_directories(
-        Path.cwd(), ["outputs", "outputs/data_csv", "outputs/data_excel"]
+    # Parallelize parsing only. One owner merges and publishes the whole batch.
+    processor = ReportProcessor(output_dir=output_dir)
+    result = processor.process_tdr_files(
+        files, update_status_callback, update_progress_callback,
+        overwrite=overwrite, max_workers=max_workers,
     )
-
-    logging.info(
-        f"[ParallelProcess] Starting parallel processing of {len(files)} files with {max_workers} workers"
-    )
-
-    total_files = len(files)
-    processed_count = 0
-    skipped_count = 0
-    errors = []
-    completed = 0
-
-    if update_progress_callback:
-        update_progress_callback(0, total_files)
-
-    # Split files into chunks for each worker
-    # Each worker gets its own ReportProcessor instance to avoid shared state
-    chunk_size = max(1, total_files // max_workers)
-    chunks = [files[i : i + chunk_size] for i in range(0, total_files, chunk_size)]
-
-    def process_chunk(chunk: List[Path]) -> Dict[str, Any]:
-        """Process a chunk of files with a dedicated ReportProcessor."""
-        processor = ReportProcessor(output_dir=output_dir)
-        return processor.process_tdr_files(chunk, overwrite=overwrite)
-
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_chunk = {
-            executor.submit(process_chunk, chunk): chunk for chunk in chunks
-        }
-
-        for future in as_completed(future_to_chunk):
-            chunk = future_to_chunk[future]
-            try:
-                result = future.result()
-                processed_count += result.get("processed_count", 0)
-                skipped_count += result.get("skipped_count", 0)
-                if result.get("errors"):
-                    errors.extend(result["errors"])
-            except Exception as e:
-                logging.error(
-                    f"[ParallelProcess] Chunk processing failed: {e}", exc_info=True
-                )
-                skipped_count += len(chunk)
-                errors.append(str(e))
-
-            completed += len(chunk)
-            if update_progress_callback:
-                update_progress_callback(min(completed, total_files), total_files)
-            if update_status_callback:
-                update_status_callback(f"Processed {completed}/{total_files} files...")
-
-    message = f"Parallel processing complete: {processed_count} processed, {skipped_count} skipped"
-    logging.info(f"[ParallelProcess] {message}")
-
-    return {
-        "message": message,
-        "processed_count": processed_count,
-        "skipped_count": skipped_count,
-        "errors": errors,
-    }
+    result.setdefault("errors", [])
+    return result

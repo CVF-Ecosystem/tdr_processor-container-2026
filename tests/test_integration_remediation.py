@@ -182,6 +182,12 @@ def test_empty_db_fallback(tmp_path, monkeypatch):
     """Verify that when the database exists but has empty tables, api.py falls back to CSV."""
     monkeypatch.setenv("TDR_AUTH_DISABLED", "true")
 
+    monkeypatch.chdir(tmp_path)
+    csv_dir = tmp_path / "outputs" / "data_csv"
+    csv_dir.mkdir(parents=True)
+    (csv_dir / "vessel_summary.csv").write_text(
+        "Filename,Vessel Name,Voyage\nsample.xlsx,DEMO,001\n", encoding="utf8"
+    )
     db_file = tmp_path / "empty_tdr.db"
     from utils.database import TDRDatabase
     db = TDRDatabase(db_path=db_file)
@@ -197,11 +203,11 @@ def test_empty_db_fallback(tmp_path, monkeypatch):
     assert response.status_code == 200
     res_data = response.json()
     summary = res_data["data_summary"]
-    assert summary["vessel_count"] > 0
+    assert summary["vessel_count"] == 1
 
     # 2. Test /api/vessels endpoint fallback
     response = client.get("/api/vessels?limit=5")
     assert response.status_code == 200
     res_vessels = response.json()
     assert res_vessels["count"] > 0
-    assert len(res_vessels["data"]) > 0
+    assert res_vessels["data"][0]["Filename"] == "sample.xlsx"

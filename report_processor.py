@@ -1,4 +1,6 @@
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import logging
 import sqlite3
 import threading
@@ -9,7 +11,9 @@ from datetime import (
     datetime,
 )  # For type hints (removed 'time' to avoid naming conflict)
 import time as time_module  # Use 'time_module' to avoid naming conflict with datetime.time
-from typing import Dict, List, Optional, Set, Any
+from typing import Dict, List, Optional, Any
+
+from utils.output_store import check_history, digest, output_lock, stage_outputs
 
 try:
     import config
@@ -61,6 +65,8 @@ class ReportProcessor:
         self.processed_files_count: int = 0
         self.skipped_files_count: int = 0
         self.last_processing_error: Optional[str] = None
+        self.retryable_input = False
+        self.source_hashes: dict[str, str] = {}
 
         # Thread safety: prevent concurrent processing runs from corrupting shared state
         self._processing_lock: threading.Lock = threading.Lock()
@@ -68,35 +74,6 @@ class ReportProcessor:
         self.data_excel_dir.mkdir(parents=True, exist_ok=True)
         self.data_csv_dir.mkdir(parents=True, exist_ok=True)
 
-    def _get_existing_processed_filenames(self) -> Set[str]:
-        vessel_master_filepath: Path = self.data_excel_dir / config.VESSEL_MASTER_FILE
-        existing_filenames: Set[str] = set()
-        if vessel_master_filepath.exists():
-            try:
-                wb = openpyxl.load_workbook(
-                    vessel_master_filepath, read_only=True, data_only=True
-                )
-                if config.VESSEL_SUMMARY_SHEET in wb.sheetnames:
-                    ws = wb[config.VESSEL_SUMMARY_SHEET]
-                    header = [cell.value for cell in ws[1]]
-                    if "Filename" in header:
-                        filename_col_idx = header.index("Filename") + 1
-                        for row in ws.iter_rows(
-                            min_row=2,
-                            min_col=filename_col_idx,
-                            max_col=filename_col_idx,
-                            values_only=True,
-                        ):
-                            if row[0]:
-                                existing_filenames.add(row[0])
-                wb.close()
-            except Exception as e:
-                logging.warning(
-                    f"Không thể đọc {config.VESSEL_MASTER_FILE} để kiểm tra file đã xử lý: {e}"
-                )
-        return existing_filenames
-
-    # THAY THẾ HOÀN TOÀN HÀM _process_single_file
     def _process_single_file(self, filepath: Path) -> bool:
         logging.info(
             f"=== Processing file: {filepath.name} (called from ReportProcessor) ==="
@@ -229,6 +206,7 @@ class ReportProcessor:
             return True
 
         except Exception as e:
+            self.retryable_input = isinstance(e, PermissionError)
             self.last_processing_error = f"Lỗi xử lý file: {e}"
             if wb is not None:
                 wb.close()
@@ -351,6 +329,7 @@ class ReportProcessor:
                 logging.error(
                     f"Lỗi pivot/sắp xếp container details: {e_pivot}", exc_info=True
                 )
+                raise
 
         return df_container_long_filtered, df_container_wide
 
@@ -373,10 +352,11 @@ class ReportProcessor:
 
                 if has_dt:
                     df[col] = df[col].apply(
-                        lambda x: x.strftime('%Y-%m-%d %H:%M:%S') if isinstance(x, (datetime, pd.Timestamp))
-                        else (x.strftime('%H:%M:%S') if isinstance(x, datetime_time)
-                        else (x.strftime('%Y-%m-%d') if isinstance(x, date)
-                        else (None if pd.isna(x) else x)))
+                        lambda x: None if pd.isna(x)
+                        else x.strftime('%Y-%m-%d %H:%M:%S') if isinstance(x, datetime)
+                        else x.strftime('%H:%M:%S') if isinstance(x, datetime_time)
+                        else x.strftime('%Y-%m-%d') if isinstance(x, date)
+                        else x
                     )
         return df
 
@@ -395,19 +375,24 @@ class ReportProcessor:
         con = None
         try:
             con = sqlite3.connect(db_path)
+            # Publish one self-contained SQLite file, even for legacy WAL-mode input.
+            con.execute("PRAGMA journal_mode=DELETE")
             for table_name, excel_key in table_map.items():
                 if (
                     excel_key in final_dataframes
                     and final_dataframes[excel_key] is not None
                 ):
                     df = final_dataframes[excel_key]
-                    if not df.empty:
+                    if len(df.columns):
                         # Chuẩn hóa datetime/Timestamp thành string cho SQLite (tương thích Python 3.12+)
                         df_sqlite = self._prepare_df_for_sqlite(df)
                         df_sqlite.to_sql(table_name, con, if_exists="replace", index=False)
                         logging.info(
                             f"[SQLite] Đã ghi bảng '{table_name}' — {len(df_sqlite)} rows."
                         )
+            with con:
+                con.execute("CREATE TABLE IF NOT EXISTS _tdr_sources (filename TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
+                con.executemany("INSERT OR REPLACE INTO _tdr_sources VALUES (?, ?)", self.source_hashes.items())
             logging.info(f"[SQLite] Database đã được lưu tại: {db_path}")
         except Exception as e:
             logging.error(f"[SQLite] Lỗi khi ghi database: {e}", exc_info=True)
@@ -462,6 +447,8 @@ class ReportProcessor:
                         "Không có dữ liệu hợp lệ để xử lý. "
                         "Vui lòng kiểm tra skipped_files_log.xlsx."
                     )
+                if any(item["reason"] != "Đã được xử lý trước đó" for item in self.skipped_files_log):
+                    return "Chưa thêm hồ sơ nào. Kiểm tra lý do bỏ qua trước khi thử lại."
                 return "Tất cả file đã chọn đều đã được xử lý trước đó."
             return "Không có dữ liệu mới hợp lệ nào được trích xuất."
 
@@ -601,19 +588,24 @@ class ReportProcessor:
             ),
         }
 
-        final_dataframes_for_csv = {}
-        for filename, (df, sheet_name, kwargs) in output_map_excel.items():
-            if df is not None and not df.empty:
-                file_path = self.data_excel_dir / filename
-                backup_file(file_path)
-                final_df = append_df_to_excel(file_path, df, sheet_name, **kwargs)
-                if final_df is None:
-                    raise OSError(f"Could not save Excel report: {file_path}")
-                final_dataframes_for_csv[filename] = final_df
-
-        # --- Bước 4: Ghi file CSV + SQLite ---
-        self._save_csv_files(final_dataframes_for_csv)
-        self._save_sqlite(final_dataframes_for_csv)
+        # Build every output on the same volume, preserving the live reports on failure.
+        with stage_outputs(self.output_dir) as work:
+            staged = ReportProcessor(output_dir=work)
+            staged.source_hashes = self.source_hashes
+            final_dataframes_for_csv = {}
+            for filename, (df, sheet_name, kwargs) in output_map_excel.items():
+                file_path = staged.data_excel_dir / filename
+                if df is not None and (not df.empty or file_path.exists()):
+                    backup_file(self.data_excel_dir / filename)
+                    final_df = append_df_to_excel(
+                        file_path, df, sheet_name, strict=True,
+                        replace_filenames=final_df_vessel["Filename"].unique(), **kwargs,
+                    )
+                    if final_df is None:
+                        raise OSError(f"Could not save Excel report: {filename}")
+                    final_dataframes_for_csv[filename] = final_df
+            staged._save_csv_files(final_dataframes_for_csv)
+            staged._save_sqlite(final_dataframes_for_csv)
         self._save_skipped_log()
 
         msg = (
@@ -623,12 +615,27 @@ class ReportProcessor:
             msg += f"\nĐã bỏ qua {self.skipped_files_count} file (xem chi tiết trong skipped_files_log.xlsx)."
         return msg
 
+    def _groups(self):
+        return (self.all_vessel_dfs, self.all_qc_dfs, self.all_qc_operator_dfs,
+                self.all_delay_dfs, self.all_container_long_dfs)
+
+    def _parse_isolated(self, path):
+        worker = ReportProcessor(input_dir=self.input_dir, output_dir=self.output_dir)
+        try:
+            fingerprint = digest(path)
+        except OSError as exc:
+            worker.last_processing_error = str(exc)
+            worker.retryable_input = isinstance(exc, PermissionError)
+            return worker, False, None
+        return worker, worker._process_single_file(path), fingerprint
+
     def process_tdr_files(
         self,
         input_file_paths: list[Path],
         update_status_callback=None,
         update_progress_callback=None,
         overwrite: bool = False,
+        *, max_workers: int = 1,
     ) -> dict:
         # Acquire lock to prevent concurrent processing runs from corrupting shared state
         if not self._processing_lock.acquire(blocking=False):
@@ -642,12 +649,24 @@ class ReportProcessor:
                 "skipped_count": len(input_file_paths),
             }
         try:
-            return self._process_tdr_files_internal(
-                input_file_paths,
-                update_status_callback,
-                update_progress_callback,
-                overwrite,
-            )
+            with output_lock(self.output_dir):
+                existing, hashes = check_history(self.output_dir)
+                with (ThreadPoolExecutor(max_workers) if max_workers > 1 else nullcontext()) as pool:
+                    return self._process_tdr_files_internal(
+                        input_file_paths, update_status_callback, update_progress_callback,
+                        overwrite, existing, hashes, pool,
+                    )
+        except Exception as exc:
+            logging.error("Không thể cập nhật bộ báo cáo: %s", exc)
+            return {
+                "export_failed": True,
+                "message": str(exc),
+                "errors": [str(exc)],
+                "processed_count": 0,
+                "skipped_count": len(input_file_paths),
+                "skipped_details": [],
+                "time_taken": 0.0,
+            }
         finally:
             self._processing_lock.release()
 
@@ -657,6 +676,9 @@ class ReportProcessor:
         update_status_callback=None,
         update_progress_callback=None,
         overwrite: bool = False,
+        existing_filenames=None,
+        hashes=None,
+        pool=None,
     ) -> dict:
         start_total_time = time_module.perf_counter()
         self.all_vessel_dfs.clear()
@@ -668,16 +690,9 @@ class ReportProcessor:
         self.skipped_files_count = 0
         self.skipped_files_log.clear()
 
-        existing_filenames = set()
-        if not overwrite:
-            existing_filenames = self._get_existing_processed_filenames()
-            logging.info(
-                f"Chế độ 'Chỉ xử lý file mới'. Tìm thấy {len(existing_filenames)} file đã có trong master data."
-            )
-        else:
-            logging.info(
-                "Chế độ 'Xử lý lại' được bật. Sẽ xử lý tất cả các file được chọn."
-            )
+        self.source_hashes.clear()
+        existing_filenames = existing_filenames or set()
+        hashes = hashes or {}
 
         total_files = len(input_file_paths)
 
@@ -687,6 +702,13 @@ class ReportProcessor:
         # The export key is the basename. Do not merge like-named files from
         # distinct directories into the same output without a user decision.
         basenames = Counter(p.name.casefold() for p in input_file_paths)
+        futures = {}
+        if pool:
+            futures = {
+                path: pool.submit(self._parse_isolated, path)
+                for path in input_file_paths
+                if basenames[path.name.casefold()] == 1 and (overwrite or path.name not in existing_filenames)
+            }
         for idx, filepath_obj in enumerate(input_file_paths):
             if basenames[filepath_obj.name.casefold()] > 1:
                 self.skipped_files_count += 1
@@ -699,13 +721,27 @@ class ReportProcessor:
             if update_status_callback:
                 update_status_callback(f"Kiểm tra file: {filepath_obj.name}")
 
+            try:
+                fingerprint = digest(filepath_obj) if filepath_obj not in futures and filepath_obj.is_file() else None
+            except OSError as exc:
+                self.skipped_files_count += 1
+                self.skipped_files_log.append({
+                    "filename": filepath_obj.name, "reason": str(exc),
+                    "retryable": isinstance(exc, PermissionError),
+                })
+                continue
             if not overwrite and filepath_obj.name in existing_filenames:
-                logging.info(f"Bỏ qua file đã xử lý: {filepath_obj.name}")
+                reason = "Đã được xử lý trước đó"
+                if filepath_obj.name not in hashes:
+                    reason = "Trùng tên với hồ sơ cũ chưa có mã đối chiếu. Cần kiểm tra nội dung."
+                elif hashes[filepath_obj.name] != fingerprint:
+                    reason = "Trùng tên nhưng nội dung đã thay đổi. Kiểm tra trước khi xử lý lại."
+                logging.info("%s: %s", filepath_obj.name, reason)
                 self.skipped_files_count += 1
                 self.skipped_files_log.append(
                     {
                         "filename": filepath_obj.name,
-                        "reason": "Đã được xử lý trước đó",
+                        "reason": reason,
                         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     }
                 )
@@ -718,14 +754,40 @@ class ReportProcessor:
                     f"✅Processing...: {filepath_obj.name} ({idx+1}/{total_files})"
                 )
 
-            success = self._process_single_file(filepath_obj)
+            # A late parser failure must not leave a vessel row in another file's batch.
+            groups = self._groups()
+            sizes = [len(group) for group in groups]
+            self.retryable_input = False
+            self.last_processing_error = None
+            if pool:
+                worker, success, fingerprint = futures.pop(filepath_obj).result()
+                self.retryable_input = worker.retryable_input
+                self.last_processing_error = worker.last_processing_error
+                if success:
+                    for dest, source in zip(groups, worker._groups()):
+                        dest.extend(source)
+            else:
+                success = self._process_single_file(filepath_obj)
+            if success and fingerprint is not None:
+                try:
+                    success = digest(filepath_obj) == fingerprint
+                except OSError:
+                    success = False
+                if not success:
+                    self.last_processing_error = "Tệp thay đổi trong lúc đọc. Hãy thử lại."
+                    self.retryable_input = True
             if success:
+                if fingerprint is not None:
+                    self.source_hashes[filepath_obj.name] = fingerprint
                 self.processed_files_count += 1
             else:
+                for group, size in zip(groups, sizes):
+                    del group[size:]
                 self.skipped_files_count += 1
                 self.skipped_files_log.append(
                     {
                         "filename": filepath_obj.name,
+                        "retryable": self.retryable_input,
                         "reason": self.last_processing_error
                         or "Lỗi trong quá trình xử lý (xem tdr_processor.log)",
                         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -765,7 +827,8 @@ class ReportProcessor:
                 "errors": [f"Export failed: {e_agg}"],
                 "message": f"Lỗi nghiêm trọng khi tổng hợp/lưu dữ liệu: {e_agg}",
                 "time_taken": time_taken,
-                "processed_count": self.processed_files_count,
+                "processed_count": 0,
+                "unpublished_count": self.processed_files_count,
                 "skipped_count": self.skipped_files_count,
                 "skipped_details": self.skipped_files_log.copy(),
             }

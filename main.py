@@ -15,6 +15,10 @@ import subprocess
 import sys
 import webbrowser
 
+# Shortcuts may start a packaged app in an unrelated working directory.
+if __name__ == "__main__" and getattr(sys, "frozen", False):
+    os.chdir(Path(sys.executable).parent)
+
 # --- Import các module của dự án ---
 try:
     import ttkbootstrap as ttkb
@@ -40,7 +44,7 @@ try:
     from utils.logger_setup import setup_logging, log_error_details, log_session_end  # noqa: F401
     from report_processor import ReportProcessor, include_rejections
     from utils.file_utils import is_file_locked, setup_project_directories
-    from utils.watcher import Watcher
+    from utils.watcher import Watcher, file_version
     from utils.scheduler import TaskScheduler
     from utils.email_notifier import send_notification_email
     from utils.input_validator import (
@@ -158,7 +162,7 @@ class App(ttkb.Window):  # type: ignore[misc]
         self.log_queue: queue.Queue = queue.Queue()
         self.processor_thread: Optional[threading.Thread] = None
         self.watcher: Optional[Watcher] = None
-        self.watcher_queue: queue.Queue = queue.Queue()
+        self._watch_in_flight = False
         self.scheduler: Optional[TaskScheduler] = None
         self.settings_window: Optional[tk.Toplevel] = None
 
@@ -170,7 +174,7 @@ class App(ttkb.Window):  # type: ignore[misc]
         self.create_widgets()
         self.setup_logging()
         self.after(100, self.process_log_queue)
-        self.after(2000, self.check_watcher_queue)
+        self.after(2000, self.check_watched_files)
         self.init_scheduler()
         self.after(500, self._start_system_tray)  # S4-3: System tray
 
@@ -191,9 +195,8 @@ class App(ttkb.Window):  # type: ignore[misc]
             try:
                 with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
                     settings = json.load(f)
-                    last_dir = settings.get("last_output_dir")
-                    if last_dir and Path(last_dir).exists():
-                        self.output_dir = Path(last_dir)
+                    # Older versions saved their working directory, not a user-selected
+                    # destination. A copied settings file must never redirect this install.
 
                     self.schedule_time_var.set(settings.get("schedule_time", "08:00"))
                     self.schedule_enabled_var.set(
@@ -213,7 +216,6 @@ class App(ttkb.Window):  # type: ignore[misc]
     def save_settings(self):
         # NOTE: SMTP credentials are NOT saved here - use credential_manager for secure storage
         settings = {
-            "last_output_dir": str(self.output_dir),
             "schedule_time": self.schedule_time_var.get(),
             "schedule_enabled": self.schedule_enabled_var.get(),
             "email_enabled": self.email_enabled_var.get(),
@@ -446,7 +448,7 @@ class App(ttkb.Window):  # type: ignore[misc]
         if self.auto_mode_var.get():
             input_path = Path("data_input")
             if not self.watcher:
-                self.watcher = Watcher(input_path, self.watcher_queue)
+                self.watcher = Watcher(input_path)
             self.watcher.start()
             self.status_label.config(
                 text="👀 Auto-mode ON. Watching 'data_input' folder..."
@@ -456,27 +458,19 @@ class App(ttkb.Window):  # type: ignore[misc]
                 self.watcher.stop()
             self.status_label.config(text="✅ Ready (Auto-mode OFF).")
 
-    def check_watcher_queue(self):
-        files_to_process = []
+    def check_watched_files(self):
         try:
-            while not self.watcher_queue.empty():
-                filepath = self.watcher_queue.get_nowait()
-                files_to_process.append(filepath)
-        except queue.Empty:
-            pass
-
-        if files_to_process:
-            unique_files = list(set(files_to_process))
-            logging.info(
-                f"Watcher queue sent {len(unique_files)} new file(s) to process."
-            )
-            self.start_processing(input_files=unique_files)
-
-        self.after(2000, self.check_watcher_queue)
+            busy = self.processor_thread and self.processor_thread.is_alive()
+            if self.watcher and not busy and not self._watch_in_flight:
+                batch = self.watcher.ready_files()
+                if batch and self.start_processing(input_files=list(batch), watched_batch=batch):
+                    self.watcher.mark_dispatched(batch)
+        finally:
+            self.after(2000, self.check_watched_files)
 
     def open_powerbi_report(self):
-        template_path = Path("tdr_dashboard.pbix")
-        output_dir = Path("outputs")
+        template_path = Path(getattr(sys, "_MEIPASS", self.output_dir)) / "tdr_dashboard.pbix"
+        output_dir = self.output_dir / "outputs"
 
         if not template_path.exists():
             messagebox.showerror(
@@ -497,7 +491,7 @@ class App(ttkb.Window):  # type: ignore[misc]
                 "Một file báo cáo Power BI mới đã được tạo.\n\n"
                 "Nếu Power BI hỏi hoặc cần refresh dữ liệu, "
                 "vui lòng trỏ nguồn đến thư mục CSV sau:\n\n"
-                f"{Path('outputs/data_csv').resolve()}",
+                f"{output_dir / 'data_csv'}",
                 parent=self,
             )
             # Cross-platform file opening
@@ -564,7 +558,8 @@ class App(ttkb.Window):  # type: ignore[misc]
             env["TDR_DASH_HOST"] = "127.0.0.1"
             env["TDR_AUTH_DISABLED"] = "true"
             env.pop("TDR_API_TOKEN", None)
-            env["TDR_WORKDIR"] = str(Path.cwd())
+            env["TDR_WORKDIR"] = str(self.output_dir)
+            env["TDR_DB_PATH"] = str(self.output_dir / "outputs" / "tdr_master.db")
 
             subprocess.Popen(
                 command,
@@ -844,7 +839,7 @@ class App(ttkb.Window):  # type: ignore[misc]
         if self.settings_window is not None:
             self.settings_window.destroy()
 
-    def start_processing(self, input_files=None, from_scheduler=False):
+    def start_processing(self, input_files=None, from_scheduler=False, *, watched_batch=None):
         if self.processor_thread and self.processor_thread.is_alive():
             messagebox.showwarning(
                 "Processing", "Another process is already running. Please wait."
@@ -871,15 +866,36 @@ class App(ttkb.Window):  # type: ignore[misc]
             return
 
         self.set_gui_state(processing=True)
+        overwrite = self.overwrite_var.get() if watched_batch is None else False
         self.processor_thread = threading.Thread(
             target=self.processing_worker,
-            args=(files_to_process, self.output_dir, self.overwrite_var.get()),
+            args=(files_to_process, self.output_dir, overwrite),
+            kwargs={"watched_batch": watched_batch} if watched_batch is not None else {},
             daemon=True,
         )
         self.processor_thread.start()
+        if watched_batch is not None:
+            self._watch_in_flight = True
+        return True
 
-    def processing_worker(self, file_paths, output_dir, overwrite):
+    def processing_worker(self, file_paths, output_dir, overwrite, *, watched_batch=None):
         start_total_time = time.perf_counter()
+        deferred = set()
+
+        def complete(result=None, watch_failed=False):
+            try:
+                if watched_batch is not None and self.watcher:
+                    self.watcher.defer(deferred)
+                    if watch_failed or (result and result.get("export_failed")):
+                        self.watcher.retry_on_restart(watched_batch)
+                if result is None:
+                    self.set_gui_state(processing=False)
+                else:
+                    self.on_processing_complete(result)
+            finally:
+                if watched_batch is not None:
+                    self._watch_in_flight = False
+
         try:
             valid_files = []
             locked_files_log = []
@@ -887,6 +903,11 @@ class App(ttkb.Window):  # type: ignore[misc]
             rejected = []
 
             for path in file_paths:
+                if watched_batch is not None and (
+                    file_version(path) != watched_batch[path] or is_file_locked(path)
+                ):
+                    deferred.add(path)
+                    continue
                 self.update_status(f"Validating file: {path.name}")
 
                 # SECURITY: Validate file path to prevent traversal attacks
@@ -898,14 +919,25 @@ class App(ttkb.Window):  # type: ignore[misc]
                     continue
 
                 # SECURITY: Validate Excel file type and size
-                is_valid, error = validate_excel_file(str(path), max_size_mb=100)
+                try:
+                    is_valid, error = validate_excel_file(str(path), max_size_mb=100)
+                except (FileNotFoundError, PermissionError):
+                    if watched_batch is None:
+                        raise
+                    deferred.add(path)
+                    continue
+                if watched_batch is not None and (
+                    file_version(path) != watched_batch[path] or is_file_locked(path)
+                ):
+                    deferred.add(path)
+                    continue
                 if not is_valid:
                     logging.error(f"File validation failed: {error}")
                     invalid_files_log.append(f"{path.name}: {error}")
                     rejected.append({"filename": path.name, "reason": error})
                     continue
 
-                if is_file_locked(path):
+                if watched_batch is None and is_file_locked(path):
                     locked_files_log.append(path.name)
                     rejected.append({"filename": path.name, "reason": "File locked"})
                 else:
@@ -924,13 +956,17 @@ class App(ttkb.Window):  # type: ignore[misc]
                         "File Locked",
                         "Files in use were skipped:\n\n" + "\n".join(locked_files_log),
                     )
-                self.on_processing_complete(include_rejections(result, rejected))
+                complete(include_rejections(result, rejected))
+
+            if not valid_files and watched_batch is not None and not rejected:
+                self.after(0, complete)
+                return
 
             if not valid_files:
                 self.after(0, finish, {"message": "No valid files to process.", "processed_count": 0})
                 return
 
-            processor = ReportProcessor(output_dir)
+            processor = ReportProcessor(output_dir=Path(output_dir) / "outputs")
             result = processor.process_tdr_files(
                 valid_files,
                 update_status_callback=self.update_status,
@@ -940,6 +976,16 @@ class App(ttkb.Window):  # type: ignore[misc]
 
             end_total_time = time.perf_counter()
             result["time_taken"] = end_total_time - start_total_time
+
+            if watched_batch is not None:
+                retryable_names = {
+                    item["filename"] for item in result.get("skipped_details", [])
+                    if item.get("retryable")
+                }
+                deferred.update(path for path in valid_files if path.name in retryable_names)
+                if len(deferred) == len(file_paths) and not result.get("export_failed"):
+                    self.after(0, complete)
+                    return
 
             self.after(0, finish, result)
 
@@ -952,7 +998,7 @@ class App(ttkb.Window):  # type: ignore[misc]
             log_error_details("PROCESSING_ERROR", str(e), error_context)
             logging.error(f"Critical error in processing thread: {e}", exc_info=True)
             self.after(
-                0, self.on_processing_complete, {"message": f"Critical error: {e}"}
+                0, complete, {"message": f"Critical error: {e}"}, True
             )
 
     def on_processing_complete(self, result):
@@ -1056,12 +1102,7 @@ class App(ttkb.Window):  # type: ignore[misc]
         if output_path.exists():
             os.startfile(output_path)
         else:
-            # Fallback to data_excel if outputs doesn't exist for some reason
-            excel_dir = self.output_dir / "data_excel"
-            if excel_dir.exists():
-                os.startfile(excel_dir)
-            else:
-                messagebox.showerror("Error", f"Folder does not exist: {output_path}")
+            messagebox.showerror("Error", f"Folder does not exist: {output_path}")
 
     def set_gui_state(self, processing: bool):
         state = tk.DISABLED if processing else tk.NORMAL
