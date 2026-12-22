@@ -23,7 +23,7 @@ def revision(path, hour, *, voyage="001", atb=8, depart=16):
     path.parent.mkdir(exist_ok=True)
     workbook(path, voyage=voyage)
     with closing(openpyxl.load_workbook(path)) as wb:
-        wb.active["O5"] = datetime(2026, 1, 1, atb)
+        wb.active["O5"] = atb if isinstance(atb, datetime) else datetime(2026, 1, 1, atb)
         wb.active["E6"] = datetime(2026, 1, 1, depart)
         wb.save(path)
     with ZipFile(path) as src:
@@ -208,3 +208,81 @@ def test_csv_only_history_is_provisional(tmp_path):
     (folder / "vessel_summary.csv").write_text("Filename\nlegacy.xlsx\n", encoding="utf-8")
     (warning,) = history_warnings(tmp_path)
     assert warning["filename"] == "legacy.xlsx" and "CSV" in warning["reason"]
+
+
+def test_restore_keeps_excel_dates_after_next_import(processor, tmp_path):
+    from utils.output_store import SUMMARY
+
+    root = processor.output_dir
+    first = revision(tmp_path / "first.xlsx", 1)
+    newer = revision(tmp_path / "later.xlsx", 2, depart=15)
+
+    def dates():
+        with closing(openpyxl.load_workbook(root / SUMMARY, read_only=True)) as wb:
+            rows = wb.active.rows
+            keys = [cell.value for cell in next(rows)]
+            row = next(r for r in rows if r[keys.index("Filename")].value == first.name)
+            by_name = dict(zip(keys, row))
+            assert by_name["Voyage"].value == "001"
+            selected = [by_name[k] for k in ("Report Date", "ATB", "ATD")]
+            assert all(cell.is_date and isinstance(cell.value, datetime) for cell in selected)
+            return [cell.value for cell in selected]
+
+    def other_exports():
+        with closing(sqlite3.connect(root / DATABASE)) as conn:
+            stored = conn.execute("SELECT * FROM vessel_summary").fetchall()
+        return stored, (root / "data_csv/vessel_summary.csv").read_bytes()
+
+    assert processor.process_tdr_files([first])["processed_count"] == 1
+    original, copies = dates(), other_exports()
+    assert processor.process_tdr_files([newer])["processed_count"] == 1
+    processor.restore_report(versions(root)[0][1])
+    assert dates() == original
+    assert other_exports() == copies
+    extra = revision(tmp_path / "extra.xlsx", 3, voyage="002")
+    assert processor.process_tdr_files([extra])["processed_count"] == 1
+    assert dates() == original
+    assert not audit_history(root)["blocking"]
+
+
+def test_fractional_atb_uses_the_stored_second_not_rounding(processor, tmp_path):
+    from utils.report_versions import voyage
+
+    stamp = datetime(2026, 1, 1, 8, 0, 30, 500000)
+    a = revision(tmp_path / "a.xlsx", 1, atb=stamp)
+    b = revision(tmp_path / "b.xlsx", 2, atb=stamp, depart=15)
+    assert processor.process_tdr_files([a])["processed_count"] == 1
+    assert processor.process_tdr_files([a], overwrite=True)["processed_count"] == 1
+    assert processor.process_tdr_files([b])["processed_count"] == 1
+    assert check_history(processor.output_dir)[1] == {b.name: digest(b)}
+    c = revision(tmp_path / "c.xlsx", 3, atb=stamp.replace(second=31))
+    assert not processor.process_tdr_files([c])["processed_count"]
+    assert voyage({"ATB": stamp})[-1] == "2026-01-01T08:00:30"
+    assert voyage({"ATB": None})[-1] == ""
+
+
+def test_decode_restores_only_known_date_and_time_columns():
+    from datetime import date, time
+
+    import config
+    from utils.report_versions import Version, decode, encode
+
+    def frame(**values):
+        return pd.DataFrame([{"Filename": "sample.xlsx", **values}])
+
+    stamp = "2026-01-01 08:00:30"
+    frames = {
+        config.VESSEL_MASTER_FILE: frame(**{"Report Date": "2026-01-01", "ATD": "invalid", "Notes": stamp}),
+        config.QC_MASTER_FILE: frame(**{"Start Time": "08:00:30", "QC No.": "001"}),
+        config.QC_OPERATOR_MASTER_FILE: frame(**{"End Time": "09:30:00"}),
+        config.DELAY_MASTER_FILE: frame(**{"From Time": stamp, "To Time": None}),
+    }
+    restored = decode(Version("sample.xlsx", "id", "sample.xlsx", None, None, (), encode(frames)))
+    vessel = restored[config.VESSEL_MASTER_FILE].iloc[0]
+    assert vessel["Report Date"] == date(2026, 1, 1)
+    assert vessel["ATD"] == "invalid" and vessel["Notes"] == stamp
+    assert restored[config.QC_MASTER_FILE].iloc[0]["Start Time"] == time(8, 0, 30)
+    assert restored[config.QC_MASTER_FILE].iloc[0]["QC No."] == "001"
+    assert restored[config.QC_OPERATOR_MASTER_FILE].iloc[0]["End Time"] == time(9, 30)
+    delay = restored[config.DELAY_MASTER_FILE].iloc[0]
+    assert delay["From Time"] == datetime.fromisoformat(stamp) and pd.isna(delay["To Time"])

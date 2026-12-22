@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 import csv
 import hashlib
 import json
@@ -17,6 +17,7 @@ from zipfile import BadZipFile, ZipFile
 
 import pandas as pd
 
+import config
 from utils.output_store import DATABASE, REPORTS, digest
 
 STATUS = "TDR Status"
@@ -54,7 +55,7 @@ def voyage(row):
     number = _text(row.get("Voyage"))
     try:
         stamp = pd.Timestamp(row.get("ATB"))
-        atb = "" if pd.isna(stamp) else stamp.isoformat()
+        atb = "" if pd.isna(stamp) else stamp.isoformat(timespec="seconds")
     except (TypeError, ValueError):
         atb = ""
     return vessel, number, atb
@@ -214,12 +215,40 @@ def encode(frames):
     )
 
 
+def _restore_temporal(value):
+    """Reverse the ISO date, datetime and clock strings stored in SQLite."""
+    if not isinstance(value, str) or not value:
+        return value
+    try:
+        if len(value) == 10 and value[4] == "-":
+            return date.fromisoformat(value)
+        if len(value) >= 5 and value[2] == ":":
+            parsed = time.fromisoformat(value)
+        elif len(value) >= 16 and value[10] in (" ", "T"):
+            parsed = datetime.fromisoformat(value)
+        else:
+            return value
+        return parsed if parsed.tzinfo is None else value
+    except ValueError:
+        return value
+
+
 def decode(version):
+    # Convert only schema-defined fields. Identifiers and notes stay literal.
+    temporal = {
+        config.VESSEL_MASTER_FILE: config.VESSEL_DATETIME_COLS_FORMAT,
+        config.QC_MASTER_FILE: ["ATB", "ATD", *config.QC_TIME_COLS_FORMAT],
+        config.QC_OPERATOR_MASTER_FILE: ["ATB", "ATD", *config.QC_TIME_COLS_FORMAT],
+        config.DELAY_MASTER_FILE: config.DELAY_DATETIME_COLS_FORMAT,
+    }
     frames = {}
     for book, data in json.loads(version.payload).items():
         df = pd.DataFrame(data["data"], columns=data["columns"])
         if set(df["Filename"]) != {version.alias}:
             raise ValueError("Bản lưu không khớp báo cáo.")
+        for column in temporal.get(book, ()):
+            if column in df:
+                df[column] = df[column].map(_restore_temporal)
         frames[book] = df
     return frames
 

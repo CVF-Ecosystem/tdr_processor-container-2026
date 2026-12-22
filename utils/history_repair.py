@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
+import logging
 import shutil
 import sqlite3
 import tempfile
@@ -515,6 +518,53 @@ def _build_candidate(candidate, backup, processor, snapshot, sources, before):
     return sorted(set(issues)), restored
 
 
+def _report_digest(root):
+    store._check_paths(root)
+    entries = [(p.as_posix(), store.digest(root / p)) for p in sorted(store.TARGETS) if (root / p).is_file()]
+    return hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+
+
+def _source_digest(sources):
+    # Count distinct copies and notice edits even if a file keeps its name and mtime.
+    def fingerprint(path):
+        try:
+            return store.digest(path)
+        except OSError:
+            # Match _source_frames: a locked workbook is unverified, retry when readable.
+            return "unreadable"
+
+    entries = [(name, sorted(fingerprint(p) for p in paths)) for name, paths in sorted(sources.items())]
+    return hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+
+
+def _previous_repair(root, reports, inputs):
+    """Only reuse a finished inspection of the same reports and source bytes."""
+    for evidence in root.glob(".tdr-history-*"):
+        receipt = evidence / "repair.json"
+        try:
+            if receipt.resolve() != receipt.absolute() or not receipt.is_file():
+                continue
+            record = json.loads(receipt.read_text(encoding="utf8"))
+            if not isinstance(record, dict) or record.get("format") != 1:
+                continue
+            if record.get("reports") != reports or record.get("inputs") != inputs:
+                continue
+            original = evidence / "original"
+            if not original.is_dir() or record.get("backup") != _report_digest(original):
+                continue
+            if record.get("action") == "history_restored":
+                return {"backup": str(original)}
+            candidate = evidence / "candidate"
+            if record.get("action") == "candidate_ready" and (candidate / store.DATABASE).is_file():
+                # The candidate may already have received later imports. Never overwrite it.
+                store._check_paths(candidate)
+                return {"backup": str(original), "candidate": str(candidate)}
+        except (OSError, ValueError, RuntimeError):
+            # An invalid receipt or redirected backup cannot prove a completed repair.
+            continue
+    return None
+
+
 def repair_history(output_dir, source_dir=None):
     """Restore CSV or build an isolated candidate and retain a recovery copy.
 
@@ -560,10 +610,20 @@ def repair_history(output_dir, source_dir=None):
 
         from report_processor import ReportProcessor
 
+        reports_digest = _report_digest(root)
+        inputs_digest = _source_digest(sources)
+        previous = _previous_repair(root, reports_digest, inputs_digest)
+        if previous:
+            result.update(previous)
+            return result
+
         evidence = Path(tempfile.mkdtemp(prefix=".tdr-history-", dir=root))
         backup, candidate = evidence / "original", evidence / "candidate"
         backup.mkdir()
         _copy_targets(root, backup)
+        backup_digest = _report_digest(backup)
+        if backup_digest != reports_digest:
+            raise OSError("Bộ báo cáo đã thay đổi trong lúc sao lưu.")
         result["backup"] = str(backup)
         # Build under the same report root so normal processing can open it directly.
         processor = ReportProcessor(output_dir=candidate)
@@ -578,11 +638,31 @@ def repair_history(output_dir, source_dir=None):
             reason in {"unverified_conflict", "missing_verified_summary"} for _, _, reason in issues
         )
         unreadable_history = any(not name.endswith("/csv") for name in before["errors"])
+        if _report_digest(root) != reports_digest or _source_digest(sources) != inputs_digest:
+            raise OSError("Bộ báo cáo hoặc tệp nguồn đã thay đổi trong lúc đối chiếu.")
         if not unresolved and not unreadable_history:
+            reports_digest = _report_digest(candidate)
             with store.stage_outputs(root) as work:
                 _copy_targets(candidate, work)
                 check, _ = _audit(work, source_dir)
                 if check["status"] not in {"consistent", "incomplete"}:
                     raise OSError(store.INCOMPLETE)
-            result["action"] = "history_restored"
+            result.update(action="history_restored", candidate=None)
+            # Only the new working copy is disposable. Never prune original or
+            # an unresolved candidate that may be in use by the operator.
+            if candidate.resolve() == candidate.absolute() and candidate.parent == evidence:
+                store._cleanup(candidate)
+        receipt = {
+            "format": 1,
+            "reports": reports_digest,
+            "backup": backup_digest,
+            "inputs": inputs_digest,
+            "action": result["action"],
+        }
+        try:
+            (evidence / "repair.json").write_text(json.dumps(receipt), encoding="utf8")
+        except OSError:
+            # Publication has already succeeded. Do not signal a failed import.
+            logging.warning("Không lưu được dấu đối chiếu. Lần sau có thể phải kiểm lại.")
+            result["receipt_failed"] = True
         return result
