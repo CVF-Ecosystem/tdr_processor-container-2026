@@ -1,4 +1,3 @@
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import logging
@@ -13,7 +12,8 @@ from datetime import (
 import time as time_module  # Use 'time_module' to avoid naming conflict with datetime.time
 from typing import Dict, List, Optional, Any
 
-from utils.output_store import check_history, digest, output_lock, stage_outputs
+from utils.output_store import OutputBusyError, check_history, digest, output_lock, stage_outputs
+from utils.source_history import matches_legacy, read_legacy_rows
 
 try:
     import config
@@ -36,7 +36,7 @@ def include_rejections(result, rejected):
     result.setdefault("errors", []).extend(
         f"{item['filename']}: {item['reason']}"
         for item in result.get("skipped_details", [])
-        if item["reason"] != "Đã được xử lý trước đó"
+        if item["reason"] != "Đã được xử lý trước đó" and not item.get("duplicate_of")
     )
     return result
 
@@ -52,7 +52,7 @@ class ReportProcessor:
             output_dir = Path(output_dir)
 
         self.input_dir: Path = input_dir if input_dir else Path("data_input")
-        self.output_dir: Path = output_dir if output_dir else Path("outputs")
+        self.output_dir: Path = (output_dir or Path("outputs")).resolve()
         self.data_excel_dir: Path = self.output_dir / "data_excel"
         self.data_csv_dir: Path = self.output_dir / "data_csv"
 
@@ -429,29 +429,8 @@ class ReportProcessor:
                     f"Bỏ qua xuất file CSV '{csv_name}' vì không có dữ liệu tương ứng."
                 )
 
-    def _aggregate_and_save_data(self) -> str:
-        if (
-            not self.all_vessel_dfs
-            and not self.all_qc_dfs
-            and not self.all_delay_dfs
-            and not self.all_container_long_dfs
-        ):
-            self._save_skipped_log()
-            if self.skipped_files_count > 0 and self.processed_files_count == 0:
-                has_validation_error = any(
-                    entry.get("reason", "").startswith("Dữ liệu TDR không hợp lệ")
-                    for entry in self.skipped_files_log
-                )
-                if has_validation_error:
-                    return (
-                        "Không có dữ liệu hợp lệ để xử lý. "
-                        "Vui lòng kiểm tra skipped_files_log.xlsx."
-                    )
-                if any(item["reason"] != "Đã được xử lý trước đó" for item in self.skipped_files_log):
-                    return "Chưa thêm hồ sơ nào. Kiểm tra lý do bỏ qua trước khi thử lại."
-                return "Tất cả file đã chọn đều đã được xử lý trước đó."
-            return "Không có dữ liệu mới hợp lệ nào được trích xuất."
-
+    def _report_frames(self):
+        """Use the same projection for publishing and for checking old reports."""
         # --- Bước 1: Concat tất cả dữ liệu mới ---
         df_vessel_new = (
             pd.concat(self.all_vessel_dfs, ignore_index=True)
@@ -549,7 +528,7 @@ class ReportProcessor:
         )
 
         # --- Bước 3: Ghi file Excel ---
-        output_map_excel = {
+        return {
             config.VESSEL_MASTER_FILE: (
                 final_df_vessel,
                 config.VESSEL_SUMMARY_SHEET,
@@ -587,6 +566,38 @@ class ReportProcessor:
                 {"index": False},
             ),
         }
+
+    def _aggregate_and_save_data(self) -> str:
+        if (
+            not self.all_vessel_dfs
+            and not self.all_qc_dfs
+            and not self.all_delay_dfs
+            and not self.all_container_long_dfs
+        ):
+            if self.source_hashes:
+                # Only verified legacy digests are new. Do not regenerate historical rows.
+                with stage_outputs(self.output_dir) as work:
+                    staged = ReportProcessor(output_dir=work)
+                    staged.source_hashes = self.source_hashes
+                    staged._save_sqlite({})
+            self._save_skipped_log()
+            if self.skipped_files_count > 0 and self.processed_files_count == 0:
+                has_validation_error = any(
+                    entry.get("reason", "").startswith("Dữ liệu TDR không hợp lệ")
+                    for entry in self.skipped_files_log
+                )
+                if has_validation_error:
+                    return (
+                        "Không có dữ liệu hợp lệ để xử lý. "
+                        "Vui lòng kiểm tra skipped_files_log.xlsx."
+                    )
+                if any(item["reason"] != "Đã được xử lý trước đó" for item in self.skipped_files_log):
+                    return "Chưa thêm hồ sơ nào. Kiểm tra lý do bỏ qua trước khi thử lại."
+                return "Tất cả file đã chọn đều đã được xử lý trước đó."
+            return "Không có dữ liệu mới hợp lệ nào được trích xuất."
+
+        output_map_excel = self._report_frames()
+        final_df_vessel = output_map_excel[config.VESSEL_MASTER_FILE][0]
 
         # Build every output on the same volume, preserving the live reports on failure.
         with stage_outputs(self.output_dir) as work:
@@ -644,6 +655,8 @@ class ReportProcessor:
             )
             return {
                 "message": "Processing already in progress. Please wait.",
+                "export_failed": True,
+                "retryable_export": True,
                 "time_taken": 0.0,
                 "processed_count": 0,
                 "skipped_count": len(input_file_paths),
@@ -657,9 +670,11 @@ class ReportProcessor:
                         overwrite, existing, hashes, pool,
                     )
         except Exception as exc:
-            logging.error("Không thể cập nhật bộ báo cáo: %s", exc)
+            if not isinstance(exc, (OutputBusyError, PermissionError)):
+                logging.error("Không thể cập nhật bộ báo cáo: %s", exc)
             return {
                 "export_failed": True,
+                "retryable_export": isinstance(exc, (OutputBusyError, PermissionError)),
                 "message": str(exc),
                 "errors": [str(exc)],
                 "processed_count": 0,
@@ -701,52 +716,109 @@ class ReportProcessor:
 
         # The export key is the basename. Do not merge like-named files from
         # distinct directories into the same output without a user decision.
-        basenames = Counter(p.name.casefold() for p in input_file_paths)
+        def skip(path, reason, **details):
+            self.skipped_files_count += 1
+            self.skipped_files_log.append({
+                "filename": path.name, "reason": reason,
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                **details,
+            })
+
+        def unchanged(path, fingerprint):
+            try:
+                return digest(path) == fingerprint
+            except OSError:
+                return False
+
+        # Same basename in separate folders is ambiguous unless the bytes agree.
+        # Preselect one path per group so parallel tasks never share an export key.
+        groups_by_name = {}
+        for path in input_file_paths:
+            groups_by_name.setdefault(path.name.casefold(), []).append(path)
+        candidates = []
+        grouped_hashes = {}
+        for paths in groups_by_name.values():
+            if len(paths) > 1:
+                try:
+                    contents = {digest(path) for path in paths}
+                except OSError as exc:
+                    for path in paths:
+                        skip(path, str(exc), retryable=True)
+                    continue
+                if len(contents) != 1:
+                    for path in paths:
+                        skip(path, "Repeated filename in batch. Process folders separately.")
+                    continue
+                grouped_hashes[paths[0]] = contents.pop()
+                for path in paths[1:]:
+                    skip(path, f"Trùng nội dung với {paths[0].name}. Chỉ tính một lần.",
+                         duplicate_of=paths[0].name)
+            candidates.append(paths[0])
+
+        # Verify pre-fingerprint names first, even if a renamed copy sorts earlier.
+        legacy = {
+            p.name for p in candidates
+            if not overwrite and p.name in existing_filenames and p.name not in hashes
+        }
+        history = read_legacy_rows(self.output_dir, legacy) if legacy else {}
+        known = {value: name for name, value in sorted(hashes.items())}
+        # Apply explicit reprocessing of known sources before judging new copies
+        # against the set that will remain after publication.
+        ordered = sorted(candidates, key=lambda path: (
+            path.name not in legacy, path.name not in existing_filenames,
+        ))
         futures = {}
         if pool:
             futures = {
                 path: pool.submit(self._parse_isolated, path)
-                for path in input_file_paths
-                if basenames[path.name.casefold()] == 1 and (overwrite or path.name not in existing_filenames)
+                for path in ordered
+                if overwrite or path.name not in existing_filenames
             }
-        for idx, filepath_obj in enumerate(input_file_paths):
-            if basenames[filepath_obj.name.casefold()] > 1:
-                self.skipped_files_count += 1
-                self.skipped_files_log.append({
-                    "filename": filepath_obj.name,
-                    "reason": "Repeated filename in batch. Process folders separately.",
-                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                })
+        for idx, filepath_obj in enumerate(ordered):
+            if idx and update_progress_callback:
+                update_progress_callback(idx, total_files)
+            name = filepath_obj.name
+            if filepath_obj in grouped_hashes and not unchanged(filepath_obj, grouped_hashes[filepath_obj]):
+                skip(filepath_obj, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
                 continue
             if update_status_callback:
-                update_status_callback(f"Kiểm tra file: {filepath_obj.name}")
+                update_status_callback(f"Kiểm tra file: {name}")
 
-            try:
-                fingerprint = digest(filepath_obj) if filepath_obj not in futures and filepath_obj.is_file() else None
-            except OSError as exc:
-                self.skipped_files_count += 1
-                self.skipped_files_log.append({
-                    "filename": filepath_obj.name, "reason": str(exc),
-                    "retryable": isinstance(exc, PermissionError),
-                })
+            if name in legacy:
+                worker, valid, fingerprint = self._parse_isolated(filepath_obj)
+                matched = valid and matches_legacy(name, worker._report_frames(), history)
+                if valid and not unchanged(filepath_obj, fingerprint):
+                    skip(filepath_obj, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
+                    continue
+                if matched:
+                    self.source_hashes[name] = fingerprint
+                    known.setdefault(fingerprint, name)
+                    skip(filepath_obj, "Đã được xử lý trước đó")
+                else:
+                    skip(filepath_obj, "Hồ sơ cũ chưa có mã đối chiếu. Nội dung khác hoặc chưa đọc được.",
+                         retryable=worker.retryable_input)
                 continue
-            if not overwrite and filepath_obj.name in existing_filenames:
-                reason = "Đã được xử lý trước đó"
-                if filepath_obj.name not in hashes:
-                    reason = "Trùng tên với hồ sơ cũ chưa có mã đối chiếu. Cần kiểm tra nội dung."
-                elif hashes[filepath_obj.name] != fingerprint:
-                    reason = "Trùng tên nhưng nội dung đã thay đổi. Kiểm tra trước khi xử lý lại."
-                logging.info("%s: %s", filepath_obj.name, reason)
-                self.skipped_files_count += 1
-                self.skipped_files_log.append(
-                    {
-                        "filename": filepath_obj.name,
-                        "reason": reason,
-                        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                )
-                if update_progress_callback:
-                    update_progress_callback(idx + 1, total_files)
+
+            if pool and filepath_obj in futures:
+                worker, success, fingerprint = futures.pop(filepath_obj).result()
+            else:
+                try:
+                    fingerprint = digest(filepath_obj) if filepath_obj.is_file() else None
+                except OSError as exc:
+                    skip(filepath_obj, str(exc), retryable=isinstance(exc, PermissionError))
+                    continue
+
+            if fingerprint in known:
+                if not unchanged(filepath_obj, fingerprint):
+                    skip(filepath_obj, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
+                    continue
+                previous = known[fingerprint]
+                reason = ("Đã được xử lý trước đó" if previous == name
+                          else f"Trùng nội dung với {previous}. Chỉ tính một lần.")
+                skip(filepath_obj, reason, duplicate_of=previous)
+                continue
+            if not overwrite and name in existing_filenames:
+                skip(filepath_obj, "Trùng tên nhưng nội dung đã thay đổi. Kiểm tra trước khi xử lý lại.")
                 continue
 
             if update_status_callback:
@@ -760,7 +832,6 @@ class ReportProcessor:
             self.retryable_input = False
             self.last_processing_error = None
             if pool:
-                worker, success, fingerprint = futures.pop(filepath_obj).result()
                 self.retryable_input = worker.retryable_input
                 self.last_processing_error = worker.last_processing_error
                 if success:
@@ -769,33 +840,30 @@ class ReportProcessor:
             else:
                 success = self._process_single_file(filepath_obj)
             if success and fingerprint is not None:
-                try:
-                    success = digest(filepath_obj) == fingerprint
-                except OSError:
-                    success = False
+                success = unchanged(filepath_obj, fingerprint)
                 if not success:
                     self.last_processing_error = "Tệp thay đổi trong lúc đọc. Hãy thử lại."
                     self.retryable_input = True
             if success:
                 if fingerprint is not None:
-                    self.source_hashes[filepath_obj.name] = fingerprint
+                    old = hashes.get(name)
+                    if old and known.get(old) == name:
+                        del known[old]
+                        for other, content in hashes.items():
+                            if content == old and other != name and other not in self.source_hashes:
+                                known[old] = other
+                                break
+                    self.source_hashes[name] = fingerprint
+                    known[fingerprint] = name
                 self.processed_files_count += 1
             else:
                 for group, size in zip(groups, sizes):
                     del group[size:]
-                self.skipped_files_count += 1
-                self.skipped_files_log.append(
-                    {
-                        "filename": filepath_obj.name,
-                        "retryable": self.retryable_input,
-                        "reason": self.last_processing_error
-                        or "Lỗi trong quá trình xử lý (xem tdr_processor.log)",
-                        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                )
+                skip(filepath_obj, self.last_processing_error or "Lỗi trong quá trình xử lý (xem tdr_processor.log)",
+                     retryable=self.retryable_input)
 
-            if update_progress_callback:
-                update_progress_callback(idx + 1, total_files)
+        if update_progress_callback and total_files:
+            update_progress_callback(total_files, total_files)
 
         try:
             result_message = self._aggregate_and_save_data()
@@ -817,15 +885,15 @@ class ReportProcessor:
         except Exception as e_agg:
             end_total_time = time_module.perf_counter()
             time_taken = end_total_time - start_total_time
-            logging.error(
-                f"Lỗi nghiêm trọng khi tổng hợp hoặc lưu dữ liệu: {e_agg}",
-                exc_info=True,
-            )
+            if not isinstance(e_agg, (OutputBusyError, PermissionError)):
+                logging.exception("Lỗi khi tổng hợp hoặc lưu dữ liệu: %s", e_agg)
             logging.info(f"Tổng thời gian xử lý (kể cả lỗi): {time_taken:.2f} giây")
             return {
                 "export_failed": True,
+                "retryable_export": isinstance(e_agg, (OutputBusyError, PermissionError)),
                 "errors": [f"Export failed: {e_agg}"],
-                "message": f"Lỗi nghiêm trọng khi tổng hợp/lưu dữ liệu: {e_agg}",
+                "message": (str(e_agg) if isinstance(e_agg, OutputBusyError)
+                            else f"Lỗi khi tổng hợp/lưu dữ liệu: {e_agg}"),
                 "time_taken": time_taken,
                 "processed_count": 0,
                 "unpublished_count": self.processed_files_count,

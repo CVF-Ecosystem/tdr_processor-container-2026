@@ -21,7 +21,7 @@ def batch(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     paths = [tmp_path / f"source_{i}.xlsx" for i in range(5)]
     for path in paths:
-        workbook(path)
+        workbook(path, voyage=path.stem)
     return ReportProcessor(output_dir=tmp_path / "out"), paths
 
 
@@ -139,6 +139,7 @@ def test_replacement_with_no_qc_and_late_parser_failure(batch, monkeypatch):
     assert check_history(root)[0] == {p.name for p in files[:2]}
     with closing(sqlite3.connect(root / DATABASE)) as conn:
         assert conn.execute("SELECT count(*) FROM qc_productivity").fetchone() == (1,)
+    workbook(files[0], voyage="revised")
     assert proc.process_tdr_files(files[:1], overwrite=True)["processed_count"] == 1
     assert check_history(root)[0] == {p.name for p in files[:2]}
     with closing(sqlite3.connect(root / DATABASE)) as conn:

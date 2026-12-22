@@ -43,6 +43,7 @@ try:
     import config
     from utils.logger_setup import setup_logging, log_error_details, log_session_end  # noqa: F401
     from report_processor import ReportProcessor, include_rejections
+    from utils import output_store
     from utils.file_utils import is_file_locked, setup_project_directories
     from utils.watcher import Watcher, file_version
     from utils.scheduler import TaskScheduler
@@ -173,6 +174,13 @@ class App(ttkb.Window):  # type: ignore[misc]
         self.load_settings()
         self.create_widgets()
         self.setup_logging()
+        try:
+            output_store.recover_pending(self.output_dir / "outputs")
+        except OSError as error:
+            logging.warning("[Khôi phục kết quả] %s", error)
+            self.status_label.config(
+                text="Chưa khôi phục được kết quả. Xem nhật ký.", bootstyle=WARNING
+            )
         self.after(100, self.process_log_queue)
         self.after(2000, self.check_watched_files)
         self.init_scheduler()
@@ -539,6 +547,16 @@ class App(ttkb.Window):  # type: ignore[misc]
             )
             return
 
+        try:
+            output_store.recover_pending(self.output_dir / "outputs")
+        except OSError as error:
+            logging.warning("[Dashboard] Chưa khôi phục được kết quả: %s", error)
+            messagebox.showerror(
+                "Chưa khôi phục được kết quả",
+                f"{error}\n\nXử lý lỗi rồi mở lại Web Dashboard.",
+            )
+            return
+
         port = 8503
         logging.info(f"[Dashboard] Đang khởi chạy Flask Dashboard trên cổng {port}...")
         try:
@@ -886,6 +904,24 @@ class App(ttkb.Window):  # type: ignore[misc]
             try:
                 if watched_batch is not None and self.watcher:
                     self.watcher.defer(deferred)
+                    if (
+                        result
+                        and result.get("export_failed")
+                        and result.get("retryable_export") is True
+                    ):
+                        retry_batch = {
+                            path: watched_batch[path]
+                            for path in valid_files
+                            if path not in deferred
+                        }
+                        if self.watcher.retry_export(retry_batch):
+                            logging.warning(
+                                "[Watch] Lưu kết quả tạm thời thất bại. Sẽ tự thử lại. %s",
+                                result.get("message", ""),
+                            )
+                        self.set_gui_state(processing=False)
+                        return
+                    self.watcher.finish_export_retry(watched_batch)
                     if watch_failed or (result and result.get("export_failed")):
                         self.watcher.retry_on_restart(watched_batch)
                 if result is None:
@@ -983,6 +1019,9 @@ class App(ttkb.Window):  # type: ignore[misc]
                     if item.get("retryable")
                 }
                 deferred.update(path for path in valid_files if path.name in retryable_names)
+                if result.get("export_failed") and result.get("retryable_export") is True:
+                    self.after(0, complete, result)
+                    return
                 if len(deferred) == len(file_paths) and not result.get("export_failed"):
                     self.after(0, complete)
                     return

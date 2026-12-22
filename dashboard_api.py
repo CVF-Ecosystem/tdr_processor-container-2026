@@ -13,6 +13,7 @@ Auth: Set TDR_API_TOKEN env var before running.
 
 from contextlib import closing
 import functools
+import hashlib
 import hmac
 import os
 import sqlite3
@@ -26,7 +27,7 @@ import pandas as pd
 from flask import Flask, jsonify, send_from_directory
 
 from config import APP_VERSION
-from utils.output_store import PENDING
+from utils.output_store import PENDING, recover_pending
 from data_schema import find_tdr_datetime_issues, normalize_vessel_name
 
 # ─── Config ──────────────────────────────────────────────────────────────────
@@ -260,16 +261,34 @@ def _time_to_float(s) -> float | None:
     return None
 
 
-def _sum_qc(df_qc: pd.DataFrame, vessel: str, voyage: str, col: str) -> float:
+def _sum_qc(df_qc: pd.DataFrame, vessel: str, voyage: str, col: str, filename=None) -> float:
     if df_qc.empty or col not in df_qc.columns:
         return 0
     df = df_qc
     v_str = vessel.strip()
     voy_str = voyage.strip()
-    mask = (df["Vessel Name"].astype(str).str.strip() == v_str) & (
-        df["Voyage"].astype(str).str.strip() == voy_str
-    )
+    if "Filename" in df.columns and filename is not None:
+        mask = df["Filename"].eq(filename)
+    elif "Filename" in df.columns or filename is not None:
+        return 0
+    else:
+        mask = (df["Vessel Name"].astype(str).str.strip() == v_str) & (
+            df["Voyage"].astype(str).str.strip() == voy_str
+        )
     return pd.to_numeric(df.loc[mask, col], errors="coerce").sum()
+
+
+def _report_id(row):
+    """Link details in the browser without exporting local filenames."""
+    name = _safe(row.get("Filename"))
+    return hashlib.sha256(str(name).encode("utf-8")).hexdigest() if name else None
+
+
+def _crane_key(row, cranes_map, name, voyage):
+    # Existing callers may still provide legacy vessel/voyage maps.
+    if "Filename" not in row and cranes_map and isinstance(next(iter(cranes_map)), tuple):
+        return (name, voyage)
+    return _safe(row.get("Filename"))
 
 
 # ─── Build helpers ────────────────────────────────────────────────────────────
@@ -284,7 +303,7 @@ def _build_vessels(df_vessel: pd.DataFrame, df_qc: pd.DataFrame) -> list:
         qc_df = df_qc.copy()
         qc_df["Voyage"] = qc_df["Voyage"].astype(str).str.strip()
         cranes_map = (
-            qc_df.groupby(["Vessel Name", "Voyage"])["QC No."].nunique().to_dict()
+            qc_df.groupby("Filename" if "Filename" in qc_df.columns else ["Vessel Name", "Voyage"])["QC No."].nunique().to_dict()
         )
 
     vessels = []
@@ -297,6 +316,7 @@ def _build_vessels(df_vessel: pd.DataFrame, df_qc: pd.DataFrame) -> list:
         status = "Berthed" if not atd_raw else "Completed"
         vessels.append(
             {
+                "reportId": _report_id(row),
                 "id": idx,
                 "name": name,
                 "voyage": voyage,
@@ -307,13 +327,13 @@ def _build_vessels(df_vessel: pd.DataFrame, df_qc: pd.DataFrame) -> list:
                 "portstay": _safe(_to_float(row.get("Portstay (hrs)"))),
                 "gross": _to_float(row.get("Gross Working (hrs)")),
                 "net": _to_float(row.get("Net Working (hrs)")),
-                "cranes": cranes_map.get((name, voyage_str), 1),
+                "cranes": cranes_map.get(_crane_key(row, cranes_map, name, voyage_str), 1),
                 "ci": _to_float(row.get("Vessel Moves/Portstay Hour")),
                 "gmph": _to_float(row.get("Vessel Moves/Gross Hour")),
                 "nmph": _to_float(row.get("Vessel Moves/Net Hour")),
-                "dis": _to_int(_sum_qc(df_qc, name, voyage_str, "Discharge Conts")),
-                "load": _to_int(_sum_qc(df_qc, name, voyage_str, "Load Conts")),
-                "shift": _to_int(_sum_qc(df_qc, name, voyage_str, "Shifting Conts")),
+                "dis": _to_int(_sum_qc(df_qc, name, voyage_str, "Discharge Conts", _safe(row.get("Filename")))),
+                "load": _to_int(_sum_qc(df_qc, name, voyage_str, "Load Conts", _safe(row.get("Filename")))),
+                "shift": _to_int(_sum_qc(df_qc, name, voyage_str, "Shifting Conts", _safe(row.get("Filename")))),
                 "conts": _to_int(row.get("Grand Total Conts")),
                 "teus": _to_int(row.get("Grand Total TEUs")),
                 "st": status,
@@ -329,6 +349,8 @@ def _build_qc_data(df: pd.DataFrame, delay_col: str) -> list:
         return result
 
     group_cols = ["QC No.", "Vessel Name"]
+    if "Filename" in df.columns:
+        group_cols.append("Filename")
     sum_cols = {
         "Gross working (hrs)": "gH",
         "Net working (hrs)": "nH",
@@ -356,6 +378,7 @@ def _build_qc_data(df: pd.DataFrame, delay_col: str) -> list:
         nmh = round(tot / nH, 1) if nH > 0 else 0.0
         result.append(
             {
+                "reportId": _report_id(row),
                 "qc": _safe(row.get("QC No."), "—"),
                 "vessel": _safe(row.get("Vessel Name"), "—"),
                 "gH": round(gH, 2),
@@ -396,6 +419,7 @@ def _build_qc_timeline(df_qc: pd.DataFrame) -> list:
                 if end > start:
                     segs.append(
                         {
+                            "reportId": _report_id(row),
                             "v": vessel,
                             "from": round(start, 2),
                             "to": round(end, 2),
@@ -405,6 +429,7 @@ def _build_qc_timeline(df_qc: pd.DataFrame) -> list:
                 else:
                     segs.append(
                         {
+                            "reportId": _report_id(row),
                             "v": vessel,
                             "from": round(start, 2),
                             "to": 24.0,
@@ -413,6 +438,7 @@ def _build_qc_timeline(df_qc: pd.DataFrame) -> list:
                     )
                     segs.append(
                         {
+                            "reportId": _report_id(row),
                             "v": vessel,
                             "from": 0.0,
                             "to": round(end, 2),
@@ -464,10 +490,11 @@ def _build_berths(df_vessel: pd.DataFrame, cranes_map: dict) -> list:
             berths.append(
                 {
                     "id": b,
+                    "reportId": _report_id(row),
                     "vessel": name,
                     "op": _safe(row.get("Operator")),
                     "status": "Berthed",
-                    "cranes": cranes_map.get((name, voyage_str), 1),
+                    "cranes": cranes_map.get(_crane_key(row, cranes_map, name, voyage_str), 1),
                     "pct": pct,
                     "conts": _to_int(row.get("Grand Total Conts")),
                     "atb": _fmt_time(row.get("ATB")),
@@ -497,6 +524,7 @@ def _build_delays(df_delay: pd.DataFrame) -> list:
             rmk = _safe(row.get("Error Type"), "")
         result.append(
             {
+                "reportId": _report_id(row),
                 "id": idx,
                 "vessel": _safe(row.get("Vessel Name"), "—"),
                 "qc": _safe(row.get("QC No."), "—"),
@@ -613,21 +641,37 @@ def _build_market_stats(df_vessel: pd.DataFrame, df_cont: pd.DataFrame) -> list:
         "s40",
         "s45",
     ]
+    if "Filename" in df_cont.columns:
+        needed.append("Filename")
     res = df_cont[needed].copy()
 
     # Merge with Vessel metadata for filtering
     if not df_vessel.empty:
-        v_meta = df_vessel[["Vessel Name", "Voyage", "Report Date", "Operator"]].copy()
-        v_meta["Voyage"] = v_meta["Voyage"].astype(str).str.strip()
+        keyed = "Filename" in res.columns and "Filename" in df_vessel.columns
+        if ("Filename" in res.columns) != ("Filename" in df_vessel.columns):
+            return res.drop(columns=["Filename"], errors="ignore").fillna("").to_dict("records")
+        meta_cols = ["Report Date", "Operator"] if keyed else ["Vessel Name", "Voyage", "Report Date", "Operator"]
+        if "Berth" in df_vessel.columns:
+            meta_cols.append("Berth")
+        if keyed:
+            meta_cols.append("Filename")
+        v_meta = df_vessel[meta_cols].copy()
+        if not keyed:
+            v_meta["Voyage"] = v_meta["Voyage"].astype(str).str.strip()
         res["Voyage"] = res["Voyage"].astype(str).str.strip()
 
-        merged = res.merge(v_meta, on=["Vessel Name", "Voyage"], how="left")
+        join_cols = ["Filename"] if keyed else ["Vessel Name", "Voyage"]
+        # Ambiguous metadata cannot safely be attached to individual records.
+        v_meta = v_meta.dropna(subset=join_cols)
+        v_meta = v_meta[~v_meta.duplicated(join_cols, keep=False)]
+        merged = res.merge(v_meta, on=join_cols, how="left", validate="many_to_one")
+        merged = merged.drop(columns=["Filename"], errors="ignore")
         merged["Report Date"] = pd.to_datetime(
             merged["Report Date"], errors="coerce"
         ).dt.strftime("%Y-%m-%d")
         return merged.fillna("").to_dict("records")
 
-    return res.fillna("").to_dict("records")
+    return res.drop(columns=["Filename"], errors="ignore").fillna("").to_dict("records")
 
 
 def _build_feed(
@@ -730,6 +774,16 @@ def _report_version():
     return tuple(versions)
 
 
+def _recover_reports():
+    for root in {DB_PATH.parent, CSV_DIR.parent}:
+        if (root / PENDING).exists():
+            try:
+                recover_pending(root)
+            except OSError:
+                return False
+    return True
+
+
 def _reports_busy():
     return jsonify({"error": "Report update incomplete. Retry after processing."}), 503
 
@@ -737,6 +791,8 @@ def _reports_busy():
 @app.route("/api/meta")
 @require_token
 def api_meta():
+    if not _recover_reports():
+        return _reports_busy()
     version = _report_version()
     if version is None:
         return _reports_busy()
@@ -787,6 +843,8 @@ def api_cache_clear():
 def api_data():
     global _API_CACHE
     now = time.time()
+    if not _recover_reports():
+        return _reports_busy()
     version = _report_version()
     if version is None:
         return _reports_busy()
@@ -809,7 +867,7 @@ def api_data():
         qc_df = df_qc.copy()
         qc_df["Voyage"] = qc_df["Voyage"].astype(str).str.strip()
         cranes_map = (
-            qc_df.groupby(["Vessel Name", "Voyage"])["QC No."].nunique().to_dict()
+            qc_df.groupby("Filename" if "Filename" in qc_df.columns else ["Vessel Name", "Voyage"])["QC No."].nunique().to_dict()
         )
 
     vessels = _build_vessels(df_vessel, df_qc)

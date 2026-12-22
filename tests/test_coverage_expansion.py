@@ -37,9 +37,9 @@ class TestReportProcessor:
         processor = ReportProcessor()
         assert processor is not None
         assert processor.input_dir == Path("data_input")
-        assert processor.output_dir == Path("outputs")
-        assert processor.data_excel_dir == Path("outputs/data_excel")
-        assert processor.data_csv_dir == Path("outputs/data_csv")
+        assert processor.output_dir == Path("outputs").resolve()
+        assert processor.data_excel_dir == Path("outputs/data_excel").resolve()
+        assert processor.data_csv_dir == Path("outputs/data_csv").resolve()
 
     def test_report_processor_custom_dirs(self):
         """Test ReportProcessor with custom directories."""
@@ -47,7 +47,7 @@ class TestReportProcessor:
         custom_output = Path("custom_output")
         processor = ReportProcessor(input_dir=custom_input, output_dir=custom_output)
         assert processor.input_dir == custom_input
-        assert processor.output_dir == custom_output
+        assert processor.output_dir == custom_output.resolve()
 
 
 class TestEmailNotifierCredentials:

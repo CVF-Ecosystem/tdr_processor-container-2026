@@ -8,12 +8,12 @@ from process_folders import process_folders
 from report_processor import ReportProcessor
 
 
-def workbook(path):
+def workbook(path, voyage="01S"):
     book = Workbook()
     sheet = book.active
     sheet.title = "TDR"
     for key, value in {
-        "B2": "Vessel:", "E2": "SAMPLE", "B3": "Voyage:", "E3": "01S",
+        "B2": "Vessel:", "E2": "SAMPLE", "B3": "Voyage:", "E3": voyage,
         "L4": "Date:", "O4": datetime(2026, 1, 1),
         "L5": "ATB:", "O5": datetime(2026, 1, 1, 8),
         "B6": "ATD:", "E6": datetime(2026, 1, 1, 16),
@@ -46,7 +46,7 @@ def test_two_folders_keep_their_own_exports(tmp_path):
         directory = src / name
         directory.mkdir(parents=True)
         path = directory / "same.xlsx"
-        workbook(path)
+        workbook(path, voyage=name)
         inputs.append(path)
     merged = ReportProcessor(output_dir=tmp_path / "merged").process_tdr_files(inputs)
     assert merged["processed_count"] == 0 and merged["skipped_count"] == 2

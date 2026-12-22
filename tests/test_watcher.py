@@ -183,3 +183,117 @@ def test_watch_reenable_retries_failed_export_only(tmp_path, watch):
     watcher.start()
     assert tick() == {}
     assert list(tick()) == [failed]
+
+
+def test_watch_retries_busy_export_with_capped_backoff(tmp_path, watch, monkeypatch, caplog):
+    watcher, tick = watch
+    workbook = write_xlsx(tmp_path / "busy-export.xlsx")
+    processor = Mock()
+    processor.process_tdr_files.return_value = {
+        "message": "Sharing violation",
+        "export_failed": True,
+        "retryable_export": True,
+    }
+    monkeypatch.setattr("main.ReportProcessor", Mock(return_value=processor))
+    dialogs = Mock()
+    monkeypatch.setattr("main.messagebox", dialogs)
+    app = SimpleNamespace(
+        watcher=watcher,
+        _watch_in_flight=True,
+        after=lambda _, callback, *args: callback(*args),
+        update_status=Mock(),
+        update_progress=Mock(),
+        on_processing_complete=Mock(),
+        set_gui_state=Mock(),
+    )
+
+    def process(batch):
+        assert list(batch) == [workbook]
+        watcher.mark_dispatched(batch)
+        app._watch_in_flight = True
+        App.processing_worker(app, list(batch), tmp_path, False, watched_batch=batch)
+        assert not app._watch_in_flight
+
+    watcher.start()
+    assert tick() == {}
+    batch = tick()
+    for delay in (2, 4, 8, 16, 30, 30):
+        process(batch)
+        assert tick(delay - 1) == {}
+        batch = tick(1)
+
+    app.on_processing_complete.assert_not_called()
+    assert not dialogs.mock_calls
+    assert sum("Sẽ tự thử lại" in record.message for record in caplog.records) == 1
+    assert sum("[Watch]" in record.message for record in caplog.records) == 1
+
+    processor.process_tdr_files.return_value = {"processed_count": 1}
+    process(batch)
+    app.on_processing_complete.assert_called_once()
+    assert tick(60) == {}
+
+
+def test_watch_new_version_does_not_inherit_export_backoff(tmp_path, watch):
+    watcher, tick = watch
+    workbook = write_xlsx(tmp_path / "changed.xlsx")
+    watcher.start()
+    tick()
+    batch = tick()
+    watcher.mark_dispatched(batch)
+    for _ in range(5):
+        watcher.retry_export(batch)
+
+    with ZipFile(workbook, "a") as updated:
+        updated.writestr("xl/extra.xml", "<new/>")
+    assert tick() == {}
+    ready = tick()
+    assert list(ready) == [workbook]
+    assert ready[workbook] != batch[workbook]
+
+
+def test_startup_attempts_recovery_without_blocking_on_failure(tmp_path, monkeypatch):
+    import main
+
+    events = Mock()
+    events.recover.side_effect = OSError("Sharing violation")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(App.__bases__[0], "__init__", Mock())
+    monkeypatch.setattr(main, "_TKDND_AVAILABLE", False)
+    monkeypatch.setattr(main, "setup_project_directories", Mock(return_value=True))
+    monkeypatch.setattr(main.output_store, "recover_pending", events.recover)
+    for method in ("title", "geometry", "protocol", "load_settings", "setup_logging", "after"):
+        monkeypatch.setattr(App, method, Mock())
+    monkeypatch.setattr(App, "init_scheduler", events.start_scheduler)
+    monkeypatch.setattr(
+        App, "create_widgets", lambda app: setattr(app, "status_label", Mock())
+    )
+
+    app = App()
+
+    events.recover.assert_called_once_with(tmp_path / "outputs")
+    assert [call[0] for call in events.mock_calls] == ["recover", "start_scheduler"]
+    app.status_label.config.assert_called_once()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_dashboard_recovers_pending_output_before_launch(tmp_path, monkeypatch, blocked):
+    import main
+
+    app = Mock(output_dir=tmp_path)
+    events = Mock()
+    if blocked:
+        events.recover.side_effect = OSError("Sharing violation")
+    monkeypatch.setattr(main.output_store, "recover_pending", events.recover)
+    monkeypatch.setattr(main.subprocess, "Popen", events.launch)
+    monkeypatch.setattr(main.messagebox, "showerror", events.error)
+
+    App.open_web_dashboard(app)
+
+    events.recover.assert_called_once_with(tmp_path / "outputs")
+    if blocked:
+        app._kill_existing_process.assert_not_called()
+        events.launch.assert_not_called()
+        events.error.assert_called_once()
+    else:
+        events.launch.assert_called_once()
+        assert [call[0] for call in events.mock_calls] == ["recover", "launch"]

@@ -3292,6 +3292,11 @@ function CargoForecastPage({
 }
 
 /* ═══════════ App ═══════════════════════════════════════════════════════════ */
+// Report identity is independent of vessel labels shared by multiple calls.
+function reportKey(row) {
+  return row.reportId ? "file:" + row.reportId : "legacy:" + (row.name ?? row.vessel ?? row.v);
+}
+
 function App() {
   const isMobile = useMobile();
   const getUrlParam = key => new URLSearchParams(window.location.search).get(key) || "";
@@ -3524,29 +3529,13 @@ function App() {
     if (fVessel) res = res.filter(v => v.name === fVessel);
     return res;
   }, [apiData, fDateFrom, fDateTo, fOp, fBerth, fVessel]);
-  const delays = useMemo(() => {
-    let res = apiData?.delays ?? [];
-    const activeVesselNames = new Set(vessels.map(v => v.name));
-    res = res.filter(d => activeVesselNames.has(d.vessel));
-    if (fBerth) {
-      res = res.filter(d => {
-        const v = vessels.find(x => x.name === d.vessel);
-        return v && v.berth === fBerth;
-      });
-    }
-    return res;
-  }, [apiData, vessels, fBerth]);
-  const qcData = useMemo(() => {
-    let res = apiData?.qc ?? [];
-    const activeVesselNames = new Set(vessels.map(v => v.name));
-    res = res.filter(q => activeVesselNames.has(q.vessel));
-    return res;
-  }, [apiData, vessels]);
+  const activeReports = useMemo(() => new Map(vessels.map(v => [reportKey(v), v])), [vessels]);
+  const delays = useMemo(() => (apiData?.delays ?? []).filter(d => activeReports.has(reportKey(d))), [apiData, activeReports]);
+  const qcData = useMemo(() => (apiData?.qc ?? []).filter(q => activeReports.has(reportKey(q))), [apiData, activeReports]);
   const qcTimeline = useMemo(() => {
     let res = apiData?.qcTimeline ?? [];
-    const activeVesselNames = new Set(vessels.map(v => v.name));
     res = res.map(row => {
-      const segs = row.segs.filter(seg => activeVesselNames.has(seg.v));
+      const segs = row.segs.filter(seg => activeReports.has(reportKey(seg)));
       return {
         ...row,
         segs
@@ -3556,9 +3545,8 @@ function App() {
   }, [apiData, vessels]);
   const berthStatus = useMemo(() => {
     let res = apiData?.berths ?? [];
-    const activeVesselNames = new Set(vessels.map(v => v.name));
     return res.map(b => {
-      if (b.vessel && !activeVesselNames.has(b.vessel)) {
+      if (b.vessel && !activeReports.has(reportKey(b))) {
         return {
           ...b,
           vessel: null,
@@ -3583,10 +3571,11 @@ function App() {
       if (fDateTo && m["Report Date"] > fDateTo) return false;
       return true;
     });
+    if (fBerth) res = res.filter(m => m["Berth"] === fBerth);
     if (fOp) res = res.filter(m => m["Operator"] === fOp);
     if (fVessel) res = res.filter(m => m["Vessel Name"] === fVessel);
     return res;
-  }, [apiData, fDateFrom, fDateTo, fOp, fVessel]);
+  }, [apiData, fDateFrom, fDateTo, fOp, fBerth, fVessel]);
   const marketStats = useMemo(() => {
     if (!marketData.length) return {
       cargo: {},
@@ -3910,7 +3899,7 @@ function App() {
   const groupedChartData = useMemo(() => {
     const buckets = {};
     filteredQc.forEach(q => {
-      const matchV = vessels.find(v => v.name === q.vessel);
+      const matchV = activeReports.get(reportKey(q));
       const ataRaw = matchV?.ata || "";
       let dateStr = ataRaw.split(" ")[0] || "";
       if (!dateStr.includes("-")) {
@@ -3969,8 +3958,7 @@ function App() {
   }, [filteredQc, craneGroupBy, vessels]);
   const qcOpData = useMemo(() => {
     let res = apiData?.qcOperator ?? [];
-    const activeVesselNames = new Set(vessels.map(v => v.name));
-    res = res.filter(q => activeVesselNames.has(q.vessel));
+    res = res.filter(q => activeReports.has(reportKey(q)));
     return res;
   }, [apiData, vessels]);
   const filteredQcOp = useMemo(() => {
@@ -3979,7 +3967,7 @@ function App() {
   const groupedChartDataOp = useMemo(() => {
     const buckets = {};
     filteredQcOp.forEach(q => {
-      const matchV = vessels.find(v => v.name === q.vessel);
+      const matchV = activeReports.get(reportKey(q));
       const ataRaw = matchV?.ata || "";
       let dateStr = ataRaw.split(" ")[0] || "";
       if (!dateStr.includes("-")) {

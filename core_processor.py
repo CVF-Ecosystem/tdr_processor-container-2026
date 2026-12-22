@@ -322,8 +322,8 @@ def auto_process_input_folder(
         input_dir: Input directory (default: data_input/)
         output_dir: Output directory (default: outputs/)
         overwrite: Whether to overwrite existing files
-        check_duplicates: Whether to detect and move duplicates before processing
-        duplicates_folder_name: Name of folder to move duplicates to
+        check_duplicates: Retained for compatibility. Content checks are always active.
+        duplicates_folder_name: Legacy parameter. Automatic processing leaves sources in place.
 
     Returns:
         Dict with processing results including duplicate info
@@ -335,18 +335,9 @@ def auto_process_input_folder(
 
     logging.info(f"[AutoProcess] Starting auto-processing from {input_dir}")
 
-    # Step 1: Detect and move duplicates if enabled
-    duplicate_files = []
-    if check_duplicates:
-        valid_files, duplicate_files = detect_and_move_duplicates(
-            input_dir, duplicates_folder_name
-        )
-        if duplicate_files:
-            logging.warning(
-                f"[AutoProcess] Moved {len(duplicate_files)} duplicate file(s) to '{duplicates_folder_name}' folder"
-            )
-    else:
-        valid_files = excel_candidates(input_dir)
+    # A similar name or larger file is not proof of a duplicate or a later revision.
+    # ReportProcessor compares bytes under the same lock used for history publication.
+    valid_files = excel_candidates(input_dir)
 
     # Step 2: Validate remaining files
     rejected = []
@@ -365,8 +356,8 @@ def auto_process_input_folder(
             "message": "No valid TDR files found",
             "processed_count": 0,
             "skipped_count": 0,
-            "duplicate_count": len(duplicate_files),
-            "duplicate_files": [f.name for f in duplicate_files],
+            "duplicate_count": 0,
+            "duplicate_files": [],
             "errors": [],
         }, rejected)
 
@@ -379,8 +370,9 @@ def auto_process_input_folder(
 
     include_rejections(result, rejected)
     # Add duplicate info to result
-    result["duplicate_count"] = len(duplicate_files)
-    result["duplicate_files"] = [f.name for f in duplicate_files]
+    duplicates = [item["filename"] for item in result.get("skipped_details", []) if item.get("duplicate_of")]
+    result["duplicate_count"] = len(duplicates)
+    result["duplicate_files"] = duplicates
 
     logging.info(f"[AutoProcess] Completed: {result.get('message', 'Done')}")
     return result

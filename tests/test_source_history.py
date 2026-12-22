@@ -1,0 +1,246 @@
+"""The fingerprint index may suppress a source only with evidence of a match."""
+
+import os
+import shutil
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from core_processor import auto_process_input_folder
+from report_processor import ReportProcessor
+from tests.test_batch_accounting import workbook
+from utils.output_store import DATABASE, SUMMARY, TARGETS, check_history, digest
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "in"
+    folder.mkdir()
+    path = folder / "a.xlsx"
+    workbook(path, voyage="001")
+    return ReportProcessor(output_dir=tmp_path / "out"), path
+
+
+def drop_index(root):
+    with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
+        conn.execute("DROP TABLE _tdr_sources")
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_identical_copy_in_batch_and_later(source, workers):
+    proc, path = source
+    copy = path.with_name("a (1).xlsx")
+    shutil.copyfile(path, copy)
+    result = proc.process_tdr_files([path, copy], max_workers=workers)
+    assert result["processed_count"] == result["skipped_count"] == 1
+    assert result["skipped_details"][0]["duplicate_of"] == path.name
+    before = digest(proc.output_dir / DATABASE)
+    for overwrite in (True, False):
+        again = proc.process_tdr_files([copy], max_workers=workers, overwrite=overwrite)
+        assert not again["processed_count"]
+        assert path.name in again["skipped_details"][0]["reason"]
+        assert digest(proc.output_dir / DATABASE) == before
+    assert check_history(proc.output_dir)[0] == {path.name}
+
+
+def test_auto_folder_uses_content_and_preserves_different_reports(source):
+    proc, path = source
+    other = path.with_name("a .xlsx")
+    workbook(other, voyage="002")
+    shutil.copyfile(path, path.with_name("z.xlsx"))
+    result = auto_process_input_folder(path.parent, proc.output_dir)
+    assert result["processed_count"] == 2
+    assert result["duplicate_count"] == 1 and result["duplicate_files"] == ["z.xlsx"]
+    assert not result["errors"]
+    assert len(list(path.parent.glob("*.xlsx"))) == 3
+
+
+def test_legacy_replay_records_only_verified_hash_and_checks_it_first(source, monkeypatch):
+    proc, path = source
+    root = proc.output_dir
+    assert proc.process_tdr_files([path])["processed_count"] == 1
+    drop_index(root)
+    other = path.with_name("0-copy.xlsx")
+    shutil.copyfile(path, other)
+    before = {p: digest(root / p) for p in TARGETS - {DATABASE} if (root / p).exists()}
+    result = proc.process_tdr_files([other, path], max_workers=3)
+    assert not result.get("export_failed") and result["processed_count"] == 0
+    assert result["skipped_count"] == 2
+    assert check_history(root) == ({path.name}, {path.name: digest(path)})
+    assert before == {p: digest(root / p) for p in before}
+    monkeypatch.setattr(ReportProcessor, "_process_single_file", lambda *_: pytest.fail("parsed twice"))
+    again = proc.process_tdr_files([path])
+    assert again["skipped_details"][0]["reason"] == "Đã được xử lý trước đó"
+
+
+@pytest.mark.parametrize("change", ["input", "sql", "csv", "excel", "qc"])
+def test_legacy_difference_with_same_row_count_is_never_trusted(source, change, monkeypatch):
+    proc, path = source
+    root = proc.output_dir
+    if change == "qc":
+        def parse(worker, file):
+            row = {"Filename": file.name, "Vessel Name": "SAMPLE", "Voyage": "001"}
+            worker.all_vessel_dfs.append(pd.DataFrame([row]))
+            worker.all_qc_dfs.append(pd.DataFrame([{**row, "QC No.": "CRANE1", "Total Conts": 1}]))
+            return True
+
+        monkeypatch.setattr(ReportProcessor, "_process_single_file", parse)
+    assert proc.process_tdr_files([path])["processed_count"] == 1
+    drop_index(root)
+    if change == "input":
+        workbook(path, voyage="009")
+    elif change == "excel":
+        import openpyxl
+
+        with closing(openpyxl.load_workbook(root / SUMMARY)) as book:
+            row = list(book.active.values)[0]
+            book.active.cell(2, row.index("Voyage") + 1).value = "009"
+            book.save(root / SUMMARY)
+    elif change == "csv":
+        text = root / "data_csv/vessel_summary.csv"
+        data = text.read_bytes()
+        assert b"SAMPLE" in data
+        text.write_bytes(data.replace(b"SAMPLE", b"CHANGE"))
+    else:
+        with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
+            if change == "qc":
+                conn.execute('UPDATE qc_productivity SET "Total Conts" = 999')
+            else:
+                conn.execute("UPDATE vessel_summary SET Voyage = '009'")
+    before = digest(root / DATABASE)
+    result = proc.process_tdr_files([path])
+    assert not result.get("export_failed")
+    assert "chưa có mã" in result["skipped_details"][0]["reason"]
+    assert digest(root / DATABASE) == before
+    assert check_history(root)[1] == {}
+
+
+def test_dashboard_recovers_on_first_read_after_interruption(source, monkeypatch):
+    import dashboard_api as web
+
+    proc, path = source
+    root = proc.output_dir
+    assert proc.process_tdr_files([path])["processed_count"] == 1
+    other = path.with_name("new.xlsx")
+    workbook(other, voyage="002")
+    replace = Path.replace
+
+    def stop(src, dest):
+        if dest == root / SUMMARY and "new" in src.parts:
+            raise KeyboardInterrupt()
+        return replace(src, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", stop)
+        with pytest.raises(KeyboardInterrupt):
+            proc.process_tdr_files([other])
+    monkeypatch.setenv("TDR_AUTH_DISABLED", "true")
+    monkeypatch.setattr(web, "DB_PATH", root / DATABASE)
+    monkeypatch.setattr(web, "CSV_DIR", root / "data_csv")
+    client = web.app.test_client()
+    assert client.get("/api/data").get_json()["meta"]["vesselCount"] == 1
+    assert check_history(root)[0] == {path.name}
+    assert proc.process_tdr_files([other])["processed_count"] == 1
+    assert client.get("/api/meta").get_json()["vesselCount"] == 2
+
+def test_pivot_zeros_from_other_files_are_not_revisions():
+    from utils.source_history import _row
+
+    columns = ["Filename", "Full_20", "Full_40", "Total Conts"]
+    pivot = _row(columns, ["a.xlsx", 3, 0, 3], wide=True)
+    single = _row(["Filename", "Full_20", "Total Conts"], ["a.xlsx", 3, 3], wide=True)
+    assert pivot == single
+    assert _row(columns, ["a.xlsx", 3, 1, 3], wide=True) != single
+    assert _row(["Voyage"], ["001"]) != _row(["Voyage"], ["1"])
+    assert _row(["Voyage"], ["1.0"]) != _row(["Voyage"], ["1"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows denies replacement of an open SQLite file")
+def test_watch_retries_after_real_dashboard_reader_releases_database(source, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from main import App
+    from utils import output_store as store
+    from utils.watcher import Watcher
+
+    _, path = source
+    base = path.parent.parent
+    proc = ReportProcessor(output_dir=base / "outputs")
+    first = base / "first.xlsx"
+    workbook(first, voyage="different")
+    assert proc.process_tdr_files([first])["processed_count"] == 1
+    now = [10.0]
+    monkeypatch.setattr(store, "REPLACE_DELAYS", ())
+    monkeypatch.setattr("utils.watcher.time.monotonic", lambda: now[0])
+    watcher = Watcher(path.parent, settle_seconds=0)
+    watcher.start()
+    app = SimpleNamespace(
+        watcher=watcher, _watch_in_flight=True, update_status=Mock(), update_progress=Mock(),
+        after=lambda delay, fn, *args: fn(*args), set_gui_state=Mock(), on_processing_complete=Mock(),
+    )
+
+    def dispatch():
+        batch = watcher.ready_files()
+        assert list(batch) == [path]
+        watcher.mark_dispatched(batch)
+        App.processing_worker(app, list(batch), base, False, watched_batch=batch)
+
+    uri = (proc.output_dir / DATABASE).as_uri() + "?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        assert conn.execute("SELECT count(*) FROM vessel_summary").fetchone() == (1,)
+        dispatch()
+        app.on_processing_complete.assert_not_called()
+        assert watcher.ready_files() == {}
+        assert check_history(proc.output_dir)[0] == {first.name}
+    now[0] += 2
+    dispatch()
+    assert app.on_processing_complete.call_args.args[0]["processed_count"] == 1
+    assert check_history(proc.output_dir)[0] == {first.name, path.name}
+    assert watcher.ready_files() == {}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_reprocess_does_not_claim_a_stale_digest(source, reverse):
+    proc, path = source
+    assert proc.process_tdr_files([path])["processed_count"] == 1
+    other = path.with_name("copy.xlsx")
+    shutil.copyfile(path, other)
+    workbook(path, voyage="DIFFERENT")
+    batch = [other, path] if reverse else [path, other]
+    result = proc.process_tdr_files(batch, overwrite=True, max_workers=2)
+    assert result["processed_count"] == 2
+    assert check_history(proc.output_dir)[1] == {p.name: digest(p) for p in batch}
+
+
+def test_changing_copy_is_not_marked_as_already_imported(source, monkeypatch):
+    proc, path = source
+    assert proc.process_tdr_files([path])["processed_count"] == 1
+    other = path.with_name("copy.xlsx")
+    shutil.copyfile(path, other)
+    parse = ReportProcessor._process_single_file
+
+    def change(worker, file):
+        success = parse(worker, file)
+        workbook(file, voyage="CHANGED")
+        return success
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ReportProcessor, "_process_single_file", change)
+        result = proc.process_tdr_files([other], max_workers=2)
+    detail = result["skipped_details"][0]
+    assert detail["retryable"] and "duplicate_of" not in detail
+    assert proc.process_tdr_files([other])["processed_count"] == 1
+
+
+def test_identical_same_basename_multiple_directories(source):
+    proc, path = source
+    other = path.parent.parent / path.name
+    shutil.copyfile(path, other)
+    result = proc.process_tdr_files([path, other], max_workers=2)
+    assert result["processed_count"] == result["skipped_count"] == 1
+    assert check_history(proc.output_dir)[0] == {path.name}

@@ -11,6 +11,7 @@ from utils.file_utils import is_file_locked
 
 FileVersion = tuple[int, int, int, int]
 WatchBatch = dict[Path, FileVersion]
+EXPORT_RETRY_DELAYS = (2, 4, 8, 16, 30)
 
 
 def file_version(path: Path) -> FileVersion | None:
@@ -35,6 +36,7 @@ class Watcher:
         self._handled: WatchBatch = {}
         self._waiting_for_zip: WatchBatch = {}
         self._retry_on_restart: set[Path] = set()
+        self._export_retries: dict[Path, tuple[FileVersion, int, float]] = {}
 
     def start(self) -> None:
         if self.is_running:
@@ -66,7 +68,16 @@ class Watcher:
                 continue
             seen.add(path)
             version = file_version(path)
-            if version is None or self._handled.get(path) == version:
+            if version is None:
+                continue
+            retry = self._export_retries.get(path)
+            if retry is not None and retry[0] != version:
+                self._export_retries.pop(path)
+                retry = None
+            if retry is not None:
+                if now < retry[2]:
+                    continue
+            elif self._handled.get(path) == version:
                 continue
 
             observed_version, since = self._observed.setdefault(path, (version, now))
@@ -86,11 +97,12 @@ class Watcher:
             if file_version(path) == version:
                 ready[path] = version
 
-        for path in self._observed.keys() - seen:
-            self._observed.pop(path)
+        for path in (self._observed.keys() | self._export_retries.keys()) - seen:
+            self._observed.pop(path, None)
             self._handled.pop(path, None)
             self._waiting_for_zip.pop(path, None)
             self._retry_on_restart.discard(path)
+            self._export_retries.pop(path, None)
         return ready
 
     def mark_dispatched(self, batch: WatchBatch) -> None:
@@ -101,8 +113,28 @@ class Watcher:
         """Rearm an export failure when the operator restarts Watch."""
         self._retry_on_restart.update(batch)
 
+    def retry_export(self, batch: WatchBatch) -> bool:
+        """Schedule another attempt and report the failure only once per episode."""
+        had_retries = bool(self._export_retries)
+        now = time.monotonic()
+        for path, version in batch.items():
+            attempt = 1
+            previous = self._export_retries.get(path)
+            if previous is not None and previous[0] == version:
+                attempt = min(previous[1] + 1, len(EXPORT_RETRY_DELAYS))
+            self._export_retries[path] = (
+                version, attempt, now + EXPORT_RETRY_DELAYS[attempt - 1]
+            )
+        return bool(batch) and not had_retries
+
+    def finish_export_retry(self, batch: WatchBatch) -> None:
+        """Clear retry state when an attempt succeeds or fails permanently."""
+        for path in batch:
+            self._export_retries.pop(path, None)
+
     def defer(self, paths: set[Path]) -> None:
         """Rescan transient input failures after a fresh settling period."""
         for path in paths:
             self._handled.pop(path, None)
             self._observed.pop(path, None)
+            self._export_retries.pop(path, None)
