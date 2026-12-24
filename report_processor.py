@@ -17,7 +17,7 @@ from utils.output_store import OutputBusyError, check_history, digest, output_lo
 from utils.report_versions import (
     Versions, backfill, formula_notice, history_warnings, outdated_count, saved_at, voyage,
 )
-from utils.source_history import matches_legacy, read_legacy_rows
+from utils.source_history import earlier_net, matches_legacy, read_legacy_rows
 
 try:
     import config
@@ -799,7 +799,7 @@ class ReportProcessor:
         self.backfilled = {}
         legacy = existing_filenames - hashes.keys()
         verify = {p.name for p in input_file_paths if p.name in legacy}
-        history = read_legacy_rows(self.output_dir, verify) if verify else {}
+        history = read_legacy_rows(self.output_dir, verify, versions.outdated) if verify else {}
         known = {value: name for name, value in sorted(hashes.items())}
         ignored = ignored_sources(self.output_dir)
         retired = {v.sha256: v for v in versions.retired.values() if v.sha256}
@@ -829,6 +829,14 @@ class ReportProcessor:
             if report.sha256:
                 self.source_hashes[report.alias] = report.sha256
             self.processed_files_count += 1
+
+        def register(alias, fingerprint, modified):
+            """Bind a verified source. Another file of that name is then a revision."""
+            current = versions.live[alias]
+            current.sha256 = self.source_hashes[alias] = fingerprint
+            current.modified = self.backfilled[alias] = modified
+            known[fingerprint] = alias
+            legacy.discard(alias)
 
         for idx, path in enumerate(ordered):
             if idx and update_progress_callback:
@@ -911,18 +919,21 @@ class ReportProcessor:
             if success and fingerprint and not unchanged(path, fingerprint):
                 skip(path, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
                 continue
+            verified = False
             if name in legacy:
                 current = versions.live[name]
-                if success and matches_legacy(name, worker._report_frames(), history):
-                    current.sha256 = self.source_hashes[name] = fingerprint
-                    current.modified = modified
-                    self.backfilled[name] = modified
-                    known[fingerprint] = name
-                    if not overwrite:
+                outdated = name in versions.outdated
+                net = earlier_net(worker.all_vessel_dfs[0].iloc[0]) if success and outdated else None
+                if success and matches_legacy(
+                        name, worker._report_frames(), history, versions.outdated, net):
+                    # A verified report under an old formula is recalculated on a
+                    # plain import, exactly like one that already has a fingerprint.
+                    if not overwrite and not outdated:
+                        register(name, fingerprint, modified)
                         skip(path, "Đã được xử lý trước đó")
                         continue
                     previous = name
-                    same = True
+                    same = verified = True
                 else:
                     skip(path, "Hồ sơ cũ chưa có mã đối chiếu. Nội dung khác hoặc chưa đọc được.",
                          retryable=worker.retryable_input)
@@ -942,7 +953,7 @@ class ReportProcessor:
                         date_questions.append((path, fingerprint, reason))
                     if fingerprint:
                         seen[fingerprint] = name
-                    skip(path, "Chưa tính vào số liệu. " + reason +
+                    skip(path, ("Đang giữ số cũ. " if verified else "Chưa tính vào số liệu. ") + reason +
                          " Sửa Excel rồi nhập lại hoặc chọn tệp trong ứng dụng để xác nhận.",
                          needs_review=True)
                     continue
@@ -950,6 +961,9 @@ class ReportProcessor:
                     skip(path, "Tệp đã đổi sau khi kiểm tra. Hãy nhập lại.", retryable=True)
                     continue
                 worker.all_vessel_dfs[0]["Review Confirmed"] = reason
+            if verified:
+                # Only now, so a report still waiting for confirmation stays listed.
+                register(name, fingerprint, modified)
             trip = voyage(worker.all_vessel_dfs[0].iloc[0])
             if fingerprint:
                 seen[fingerprint] = name

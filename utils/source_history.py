@@ -15,6 +15,16 @@ import pandas as pd
 import config
 from utils.output_store import DATABASE, REPORTS
 
+# Results of a calculation, not facts read from the form. A report stored under an
+# earlier formula holds other values here, or lacks the column, so they can neither
+# prove nor disprove that the source is the same. Vessel net hours are not listed:
+# they are the only stored trace of the reported break total (see earlier_net).
+CALCULATED = {
+    "Formula Version", "Break Check", "Break time (hrs)", "Wait (hrs)", "Wait Reason",
+    "QC Check", "Excluded (hrs)", "Net working (hrs)", "Net moves/h", "Total Stop Time (hrs)",
+    "Vessel Moves/Net Hour",
+}
+
 
 def _value(value):
     if value is None or pd.isna(value):
@@ -34,12 +44,22 @@ def _value(value):
     return str(value)
 
 
-def _row(columns, values, *, wide=False):
+def _hours(value):
+    """Earlier formulas stored crane hours with two decimals."""
+    text = _value(value)
+    try:
+        return format(round(float(text), 2), ".15g")
+    except ValueError:
+        return text
+
+
+def _row(columns, values, *, wide=False, outdated=False):
     # An optional column introduced by another batch can be blank in older rows.
     labels = {"Filename", "Voyage", "Vessel Name", "QC No.", "Operator", "Port", "Berth"}
     cells = (
-        (key, value if key in labels and isinstance(value, str) else _value(value))
-        for key, value in zip(columns, values)
+        (key, value if key in labels and isinstance(value, str)
+         else _hours(value) if outdated and key == "Gross working (hrs)" else _value(value))
+        for key, value in zip(columns, values) if not (outdated and key in CALCULATED)
     )
     # A container category present only in a different source creates a zero-filled
     # pivot column in batch exports. The single-file pivot omits that category.
@@ -49,16 +69,17 @@ def _row(columns, values, *, wide=False):
     ))
 
 
-def _index(columns, rows, names, wide):
+def _index(columns, rows, names, wide, outdated):
     position = columns.index("Filename")
     result = defaultdict(Counter)
     for row in rows:
         if row[position] in names:
-            result[row[position]][_row(columns, row, wide=wide)] += 1
+            key = _row(columns, row, wide=wide, outdated=row[position] in outdated)
+            result[row[position]][key] += 1
     return result
 
 
-def read_legacy_rows(root, names):
+def read_legacy_rows(root, names, outdated=()):
     """Read only once per batch. Keep multiplicity, ignore row and column order."""
     reports = {}
     uri = (root / DATABASE).as_uri() + "?mode=ro&immutable=1"
@@ -71,26 +92,41 @@ def read_legacy_rows(root, names):
                 continue
             with closing(openpyxl.load_workbook(path, read_only=True, data_only=True)) as wb:
                 rows = wb[sheet].values
-                sources = [_index(next(rows), rows, names, wide)]
+                sources = [_index(next(rows), rows, names, wide, outdated)]
             with (root / "data_csv" / (table + ".csv")).open(encoding="utf-8-sig", newline="") as text:
                 reader = csv.reader(text)
-                sources.append(_index(next(reader), reader, names, wide))
+                sources.append(_index(next(reader), reader, names, wide, outdated))
             related = [table]
             if table == "delay_details" and "delay_events" in tables:
                 related.append("delay_events")
             for name in related:
                 # Only names from the fixed report list above are used as identifiers.
                 cursor = conn.execute(f'SELECT * FROM "{name}"')
-                sources.append(_index([c[0] for c in cursor.description], cursor, names, wide))
+                columns = [c[0] for c in cursor.description]
+                sources.append(_index(columns, cursor, names, wide, outdated))
             reports[book] = sources
     return reports
 
 
-def matches_legacy(name, frames, reports):
+def earlier_net(info):
+    """Vessel net hours as releases without a formula version calculated them."""
+    stops = round(info.get("Break Dis (hrs)", 0.0) + info.get("Break Load (hrs)", 0.0), 2)
+    return round(max(0, info.get("Gross Working (hrs)", 0.0) - stops), 2)
+
+
+def matches_legacy(name, frames, reports, outdated=(), net=None):
+    """Every fact must agree in Excel, CSV and SQLite.
+
+    Calculated values are compared only for a report stored under the current formula.
+    For an outdated one, net replaces the vessel net hours by their earlier calculation.
+    """
     for book, (frame, _, _) in frames.items():
+        if name in outdated and "Net Working (hrs)" in frame:
+            frame = frame.assign(**{"Net Working (hrs)": net})
         wide = book == config.CONTAINER_MASTER_WIDE_FILE
         expected = Counter(
-            _row(frame.columns, row, wide=wide) for row in frame.itertuples(index=False, name=None)
+            _row(frame.columns, row, wide=wide, outdated=name in outdated)
+            for row in frame.itertuples(index=False, name=None)
         )
         if book not in reports:
             if expected:

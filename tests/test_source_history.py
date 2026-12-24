@@ -1,18 +1,22 @@
 """The fingerprint index may suppress a source only with evidence of a match."""
 
+import csv
 import os
 import shutil
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 
+import openpyxl
 import pandas as pd
 import pytest
 
 from core_processor import auto_process_input_folder
 from report_processor import ReportProcessor
 from tests.test_batch_accounting import workbook
-from utils.output_store import DATABASE, SUMMARY, TARGETS, check_history, digest
+from utils.output_store import DATABASE, REPORTS, SUMMARY, TARGETS, check_history, digest
+from utils.report_versions import outdated_count
 
 
 @pytest.fixture
@@ -94,8 +98,6 @@ def test_legacy_difference_with_same_row_count_is_never_trusted(source, change, 
     if change == "input":
         workbook(path, voyage="009")
     elif change == "excel":
-        import openpyxl
-
         with closing(openpyxl.load_workbook(root / SUMMARY)) as book:
             row = list(book.active.values)[0]
             book.active.cell(2, row.index("Voyage") + 1).value = "009"
@@ -117,6 +119,198 @@ def test_legacy_difference_with_same_row_count_is_never_trusted(source, change, 
     assert "chưa có mã" in result["skipped_details"][0]["reason"]
     assert digest(root / DATABASE) == before
     assert check_history(root)[1] == {}
+
+
+START = datetime(2026, 1, 1, 8)
+LATER_COLUMNS = {"Break Check", "Break time (hrs)", "Wait (hrs)", "Wait Reason", "Review Confirmed",
+                 "Formula Version", "QC Check", "Excluded (hrs)"}
+OLD_RESULTS = {"Vessel Moves/Net Hour", "Net working (hrs)", "Net moves/h",
+               "Total Stop Time (hrs)"}
+
+
+def crane_report(path):
+    """Seven gross hours, a one hour break, and crane hours beyond two decimals."""
+    workbook(path, voyage="001")
+    with closing(openpyxl.load_workbook(path)) as book:
+        ws = book.active
+        ws["B7"], ws["E7"] = "Commenced discharge:", START
+        ws["B8"], ws["E8"] = "Completed loading:", START + timedelta(hours=7)
+        ws["B10"], ws["B15"] = "Break Time", "Total stop"
+        for column, label in zip("CDEIJK", ("From", "To", "Hours") * 2):
+            ws[column + "11"] = label
+        ws["C12"], ws["D12"] = START + timedelta(hours=2), START + timedelta(hours=3)
+        ws["E12"] = ws["E15"] = timedelta(hours=1)
+        ws["K15"] = timedelta()
+        ws["B41"] = "CRANES PRODUCTIVITY"
+        worked = timedelta(hours=7, minutes=10)
+        for column, label, value in zip(
+            "BCDEFK",
+            ("QC No.", "Start", "End", "Gross working", "Delay times", "Total (Conts)"),
+            ("GW01", START, START + worked, worked, timedelta(), 150),
+        ):
+            ws[column + "42"], ws[column + "44"] = label, value
+        book.save(path)
+
+
+def age_store(root):
+    """Rewrite all three copies the way releases before the formula version left them."""
+    def aged(rows):
+        rows = [list(row) for row in rows]
+        keep = [i for i, key in enumerate(rows[0]) if key not in LATER_COLUMNS]
+        head = [rows[0][i] for i in keep]
+        result = [head]
+        for row in rows[1:]:
+            values = [row[i] for i in keep]
+            for i, key in enumerate(head):
+                if key in OLD_RESULTS:
+                    values[i] = 1.5
+                elif key == "Gross working (hrs)":
+                    values[i] = round(float(values[i]), 2)
+            result.append(values)
+        return result
+
+    for name, sheet, table in REPORTS:
+        path = root / "data_excel" / name
+        if not path.exists():
+            continue
+        with closing(openpyxl.load_workbook(path)) as book:
+            ws = book[sheet]
+            rows = aged(ws.values)
+            ws.delete_rows(1, ws.max_row)
+            for row in rows:
+                ws.append(row)
+            book.save(path)
+        path = root / "data_csv" / (table + ".csv")
+        with path.open(encoding="utf-8-sig", newline="") as text:
+            rows = aged(csv.reader(text))
+        with path.open("w", encoding="utf-8-sig", newline="") as text:
+            csv.writer(text).writerows(rows)
+        with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
+            cursor = conn.execute(f'SELECT * FROM "{table}"')
+            rows = aged([[c[0] for c in cursor.description], *cursor])
+            conn.execute(f'DROP TABLE "{table}"')
+            conn.execute(f'CREATE TABLE "{table}" ({", ".join(chr(34) + c + chr(34) for c in rows[0])})')
+            conn.executemany(f'INSERT INTO "{table}" VALUES ({",".join("?" * len(rows[0]))})', rows[1:])
+    with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
+        for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '\\_tdr%' ESCAPE '\\' AND type='table'").fetchall():
+            conn.execute(f'DROP TABLE "{table}"')
+
+
+@pytest.fixture
+def old_store(source):
+    proc, path = source
+    crane_report(path)
+    result = proc.process_tdr_files([path], confirm_review=lambda *_: True)
+    assert result["processed_count"] == 1
+    age_store(proc.output_dir)
+    assert outdated_count(proc.output_dir) == 1 and check_history(proc.output_dir)[1] == {}
+    frame = pd.read_csv(proc.data_csv_dir / "qc_productivity.csv")
+    assert frame["Gross working (hrs)"].tolist() == [7.17] and "QC Check" not in frame
+    return proc, path
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_store_of_an_earlier_release_is_verified_and_recalculated(old_store, overwrite):
+    proc, path = old_store
+    root = proc.output_dir
+    result = proc.process_tdr_files([path], overwrite=overwrite, confirm_review=lambda *_: True)
+    assert result["processed_count"] == 1, result["skipped_details"]
+    assert result["outdated_count"] == 0 and "cách cũ" not in result["message"]
+    assert check_history(root) == ({path.name}, {path.name: digest(path)})
+    for frame in (pd.read_csv(proc.data_csv_dir / "qc_productivity.csv"),
+                  pd.read_excel(root / "data_excel" / REPORTS[1][0])):
+        assert frame["Total Conts"].tolist() == [150]
+        assert frame["Net working (hrs)"].round(2).tolist() == [7.17]
+    before = digest(root / DATABASE)
+    assert not proc.process_tdr_files([path])["processed_count"]
+    assert digest(root / DATABASE) == before
+
+
+@pytest.mark.parametrize("cell,value", [
+    ("E6", START + timedelta(hours=9)),
+    ("K44", 151),
+    ("C44", START + timedelta(minutes=30)),
+    ("E44", timedelta(hours=7, minutes=11)),
+    ("E15", timedelta(hours=3)),
+])
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_store_of_an_earlier_release_refuses_changed_facts(old_store, cell, value, overwrite):
+    proc, path = old_store
+    with closing(openpyxl.load_workbook(path)) as book:
+        assert book.active[cell].value != value
+        book.active[cell] = value
+        book.save(path)
+    before = digest(proc.output_dir / DATABASE)
+    result = proc.process_tdr_files([path], overwrite=overwrite, confirm_review=lambda *_: True)
+    assert not result["processed_count"]
+    assert "chưa có mã" in result["skipped_details"][0]["reason"]
+    assert digest(proc.output_dir / DATABASE) == before
+    assert check_history(proc.output_dir)[1] == {}
+
+
+@pytest.mark.parametrize("name", ["csv", "sql", "excel"])
+def test_store_of_an_earlier_release_needs_all_three_copies(old_store, name):
+    proc, path = old_store
+    root = proc.output_dir
+    if name == "csv":
+        text = root / "data_csv/qc_productivity.csv"
+        text.write_bytes(text.read_bytes().replace(b"150", b"151"))
+    elif name == "sql":
+        with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
+            conn.execute('UPDATE qc_productivity SET "Total Conts" = 151')
+    else:
+        target = root / "data_excel" / REPORTS[1][0]
+        with closing(openpyxl.load_workbook(target)) as book:
+            ws = book.active
+            ws.cell(2, [c.value for c in ws[1]].index("Total Conts") + 1).value = 151
+            book.save(target)
+    before = digest(root / DATABASE)
+    result = proc.process_tdr_files([path], overwrite=True)
+    assert "chưa có mã" in result["skipped_details"][0]["reason"]
+    assert digest(root / DATABASE) == before
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_resaved_namesake_in_the_same_batch_is_counted_once(old_store, overwrite):
+    proc, path = old_store
+    other = path.parent / "resaved" / path.name
+    other.parent.mkdir()
+    with closing(openpyxl.load_workbook(path)) as book:
+        book.active["Z99"] = "note"
+        book.save(other)
+    assert digest(other) != digest(path)
+    for _ in range(2):
+        result = proc.process_tdr_files([path, other], overwrite=overwrite, confirm_review=lambda *_: True)
+        assert not result.get("export_failed"), result["message"]
+        with closing(sqlite3.connect(proc.output_dir / DATABASE)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM vessel_summary").fetchone() == (1,)
+
+
+def test_old_report_waiting_for_confirmation_stays_listed(old_store):
+    from utils.corrections import list_issues
+
+    proc, path = old_store
+    root = proc.output_dir
+    result = proc.process_tdr_files([path])
+    detail = result["skipped_details"][0]
+    assert detail["needs_review"] and detail["reason"].startswith("Đang giữ số cũ.")
+    assert result["review_count"] == 1
+    assert [i["filename"] for i in list_issues(root)] == [path.name]
+    assert check_history(root) == ({path.name}, {}) and outdated_count(root) == 1
+    confirmed = proc.process_tdr_files([path], confirm_review=lambda *_: True)
+    assert confirmed["processed_count"] == 1 and outdated_count(root) == 0
+    assert check_history(root)[1] == {path.name: digest(path)}
+
+
+def test_calculated_value_still_counts_under_the_current_formula(old_store):
+    proc, path = old_store
+    root = proc.output_dir
+    assert proc.process_tdr_files([path], confirm_review=lambda *_: True)["processed_count"] == 1
+    drop_index(root)
+    with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
+        conn.execute('UPDATE qc_productivity SET "Net working (hrs)" = 1')
+    result = proc.process_tdr_files([path], overwrite=True)
+    assert "chưa có mã" in result["skipped_details"][0]["reason"]
 
 
 def test_dashboard_recovers_on_first_read_after_interruption(source, monkeypatch):

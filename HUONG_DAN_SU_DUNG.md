@@ -159,7 +159,7 @@ Trong bản chạy từ mã nguồn đã cập nhật, mở **Mở Web Dashboard
 - Bản mới có Tổng quan, Tàu, Năng suất QC, Ngưng làm hàng, Hàng hóa, Kế hoạch cầu bến và Hệ thống.
 - **Báo cáo vừa nhập** cho biết lần nhập gần nhất. **Chuyến cần kiểm tra** tách tệp chưa tính khỏi chuyến đã nhập nhưng còn cảnh báo.
 - Tổng giờ ngưng từng tàu lấy từ báo cáo. Phân tích nguyên nhân chỉ dùng các khoảng ngưng đọc được, nên hai số có thể khác nhau. Mở chuyến có cảnh báo để đối chiếu.
-- Kho cũ có thể chưa lưu chi tiết giờ ngưng. Với tệp chưa sửa trong ứng dụng, chọn đúng Excel gốc, bật **Nhập lại cả báo cáo đã nhập** và nhập lại để bổ sung. Giữ bản sửa nếu đã sửa trực tiếp trong ứng dụng. Không xóa kho để nhập lại.
+- Kho cũ có thể chưa lưu chi tiết giờ ngưng. Với tệp chưa sửa trong ứng dụng, chọn đúng Excel gốc và nhập lại để tính lại và bổ sung. Báo cáo có số liệu gốc khác với kho sẽ không bị ghi đè mà được nêu trong kết quả nhập. Giữ bản sửa nếu đã sửa trực tiếp trong ứng dụng. Không xóa kho để nhập lại.
 
 ### Chạy dashboard thủ công cho kỹ thuật/dev
 
