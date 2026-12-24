@@ -2,7 +2,6 @@
 The view never imports reports itself: every command goes through `actions`."""
 from __future__ import annotations
 
-import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog

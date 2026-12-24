@@ -96,7 +96,7 @@ def _csv(path):
 
 def _query(conn, table):
     # Callers pass a fixed application table name.
-    rows = conn.execute(f'SELECT * FROM "{table}"')
+    rows = conn.execute(f'SELECT * FROM "{table}"')  # nosec B608
     return Report.read((item[0] for item in rows.description), rows)
 
 
@@ -130,7 +130,7 @@ def _snapshot(root):
                     hashes = dict(conn.execute("SELECT filename, sha256 FROM _tdr_sources"))
                 if ISSUES_TABLE in tables:
                     persisted_issues = conn.execute(
-                        f"SELECT filename, report, reason FROM {ISSUES_TABLE} ORDER BY 1, 2, 3"
+                        f"SELECT filename, report, reason FROM {ISSUES_TABLE} ORDER BY 1, 2, 3"  # nosec B608 - constant
                     ).fetchall()
                 if "_tdr_versions" in tables:
                     original_names = dict(
@@ -513,7 +513,8 @@ def _build_candidate(candidate, backup, processor, snapshot, sources, before):
         conn.execute(f"""CREATE TABLE IF NOT EXISTS {ISSUES_TABLE} (
             filename TEXT NOT NULL, report TEXT NOT NULL, reason TEXT NOT NULL,
             PRIMARY KEY (filename, report, reason))""")
-        conn.executemany(f"DELETE FROM {ISSUES_TABLE} WHERE filename = ?", [(name,) for name in restored])
+        conn.executemany(f"DELETE FROM {ISSUES_TABLE} WHERE filename = ?",  # nosec B608 - constant
+                         [(name,) for name in restored])
         conn.executemany(f"INSERT OR IGNORE INTO {ISSUES_TABLE} VALUES (?, ?, ?)", issues)
     return sorted(set(issues)), restored
 

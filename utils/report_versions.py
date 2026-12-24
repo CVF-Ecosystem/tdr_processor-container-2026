@@ -12,12 +12,12 @@ import json
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
-from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 import pandas as pd
 
 import config
+from utils import plain_xml
 from utils.output_store import DATABASE, REPORTS, digest
 from utils.saved_edits import waiting
 
@@ -37,16 +37,14 @@ def saved_at(path):
             if archive.namelist().count(member) != 1 or archive.getinfo(member).file_size > 262144:
                 return None
             raw = archive.read(member)
-        if b"<!DOCTYPE" in raw.upper():
-            return None
-        nodes = ElementTree.fromstring(raw).findall("{http://purl.org/dc/terms/}modified")
+        nodes = plain_xml.parse(raw).findall("{http://purl.org/dc/terms/}modified")
         if len(nodes) != 1:
             return None
         value = datetime.fromisoformat((nodes[0].text or "").strip().replace("Z", "+00:00"))
         if value.tzinfo is None:
             return None
         return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
-    except (BadZipFile, ValueError, ElementTree.ParseError, OSError, OverflowError, RuntimeError):
+    except (BadZipFile, ValueError, plain_xml.ParseError, OSError, OverflowError, RuntimeError):
         return None
 
 
@@ -70,7 +68,7 @@ def _tables(conn):
 
 
 def _rows(conn, table):
-    return [dict(row) for row in conn.execute(f'SELECT * FROM "{table}"')]
+    return [dict(row) for row in conn.execute(f'SELECT * FROM "{table}"')]  # nosec B608 - fixed table names
 
 
 def _connect(root):
@@ -90,7 +88,7 @@ def outdated_count(root):
         if config.FORMULA_VERSION_COL not in columns:
             return conn.execute("SELECT COUNT(*) FROM vessel_summary").fetchone()[0]
         return conn.execute(
-            f'SELECT COUNT(*) FROM vessel_summary WHERE "{config.FORMULA_VERSION_COL}" IS NOT ?',
+            f'SELECT COUNT(*) FROM vessel_summary WHERE "{config.FORMULA_VERSION_COL}" IS NOT ?',  # nosec B608 - fixed column
             (config.FORMULA_VERSION,),
         ).fetchone()[0]
 
@@ -419,7 +417,7 @@ class Versions:
             for book, _, table in REPORTS:
                 if table in tables:
                     frames[book] = pd.read_sql_query(
-                        f'SELECT * FROM "{table}" WHERE Filename=?', conn, params=(name,)
+                        f'SELECT * FROM "{table}" WHERE Filename=?', conn, params=(name,)  # nosec B608 - from REPORTS
                     )
             old.payload = encode(frames)
             old.save(conn, False)

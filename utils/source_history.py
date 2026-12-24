@@ -101,7 +101,7 @@ def read_legacy_rows(root, names, outdated=()):
                 related.append("delay_events")
             for name in related:
                 # Only names from the fixed report list above are used as identifiers.
-                cursor = conn.execute(f'SELECT * FROM "{name}"')
+                cursor = conn.execute(f'SELECT * FROM "{name}"')  # nosec B608
                 columns = [c[0] for c in cursor.description]
                 sources.append(_index(columns, cursor, names, wide, outdated))
             reports[book] = sources

@@ -142,3 +142,24 @@ def test_damaged_figure_is_refused_before_anything_is_saved(tmp_path, monkeypatc
     again = ReportProcessor(output_dir=root).process_tdr_files([source])
     assert again.get("export_failed") or again.get("fatal")
     assert output_store.digest(root / output_store.DATABASE) == before
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-le"])
+def test_document_type_is_refused_in_any_encoding(tmp_path, encoding):
+    from utils import plain_xml
+    from utils.report_versions import saved_at
+
+    core = ('<cp:p xmlns:cp="c" xmlns:dcterms="http://purl.org/dc/terms/">'
+            '<dcterms:modified>2026-01-01T00:00:00Z</dcterms:modified></cp:p>')
+    path = tmp_path / "report.xlsx"
+
+    def stamp(text):
+        with ZipFile(path, "w") as book:
+            book.writestr("docProps/core.xml", text.encode(encoding))
+        return saved_at(path)
+
+    assert bool(stamp(core)) == (encoding == "utf-8")
+    grown = '<!DOCTYPE p [<!ENTITY a "x"><!ENTITY b "&a;&a;&a;">]>' + core
+    assert stamp(grown) is None
+    with pytest.raises(ValueError):
+        plain_xml.parse(grown.encode(encoding))

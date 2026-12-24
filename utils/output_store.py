@@ -364,7 +364,7 @@ def _history_rows(root, conn):
                 raise OSError(INCOMPLETE)
             continue
         # Table names are constants in REPORTS, never derived from a workbook.
-        expected = Counter(r[0] for r in conn.execute(f"SELECT Filename FROM {table}"))
+        expected = Counter(r[0] for r in conn.execute(f"SELECT Filename FROM {table}"))  # nosec B608
         if not expected.keys() <= names:
             raise OSError(INCOMPLETE)
         if table == "delay_details" and "delay_events" in tables:

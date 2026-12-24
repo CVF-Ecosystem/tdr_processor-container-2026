@@ -6,10 +6,11 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
-from xml.etree import ElementTree
 
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import from_excel
+
+from utils import plain_xml
 
 _NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _IS, _T, _V = _NS + "is", _NS + "t", _NS + "v"
@@ -18,7 +19,7 @@ _IS, _T, _V = _NS + "is", _NS + "t", _NS + "v"
 def _rows(ws):
     """Rows of a read-only openpyxl sheet. A damaged file or part does not parse."""
     with closing(ws._get_source()) as source:
-        rows = list(ElementTree.parse(source).getroot().find(_NS + "sheetData"))
+        rows = list(plain_xml.parse(source.read()).find(_NS + "sheetData"))
     if len(rows) != ws.max_row or any(row.get("r") != str(n) for n, row in enumerate(rows, 1)):
         raise ValueError(len(rows))
     return rows

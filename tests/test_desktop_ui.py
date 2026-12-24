@@ -1,7 +1,6 @@
 """New desktop window: what it says for each state, and that it only acts through the given commands."""
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 

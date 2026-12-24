@@ -76,8 +76,8 @@ def _blocks(ws, row, last_col):
     markers = [(str(ws.cell(row, col).value or "").strip().lower(), col)
                for col in range(3, last_col + 1)]
     markers = [(k, c) for k, c in markers if k in {"from", "to", "hours"}]
-    return [(a, b, c) for (k, a), (l, b), (m, c) in zip(markers, markers[1:], markers[2:])
-            if (k, l, m) == ("from", "to", "hours") and c-a <= 4]
+    return [(a, b, c) for (k, a), (j, b), (m, c) in zip(markers, markers[1:], markers[2:])
+            if (k, j, m) == ("from", "to", "hours") and c-a <= 4]
 
 
 def _qc_rows(ws):

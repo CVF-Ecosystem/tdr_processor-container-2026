@@ -1,7 +1,7 @@
 # main.py
 import tkinter as tk
 from typing import Optional
-from tkinter import filedialog, messagebox, scrolledtext
+from tkinter import filedialog, messagebox
 import logging
 from pathlib import Path
 from dataclasses import replace
@@ -65,7 +65,6 @@ try:
         get_smtp_credentials,
         delete_smtp_credentials,
         has_stored_credentials,
-        get_credential_storage_info,
         test_smtp_connection,
     )
 except ImportError as e:
