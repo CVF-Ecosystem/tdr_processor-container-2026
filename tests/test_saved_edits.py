@@ -125,6 +125,20 @@ def test_wrong_value_brought_back_is_replaced_from_excel(corrected):
     assert summary(root)["Net Working (hrs)"].tolist() == [5]
 
 
+def test_reloading_the_excel_never_drops_a_correction_without_asking(corrected):
+    path, root = corrected
+    same = add(root, later_copy(path, path.name, K44=120))
+    assert not same["processed_count"] and "đã sửa trong ứng dụng" in same["skipped_details"][0]["reason"]
+    assert summary(root)["Net Working (hrs)"].tolist() == [6]
+    result = add(root, later_copy(path, path.name, year=2031, E3="09S"))
+    (_, sha, question, options), = result["date_questions"]
+    assert "ô đã sửa trong ứng dụng" in question and summary(root)["Voyage"].tolist() == ["01S"]
+    assert add(root, path, approval=(path, sha, options[0][1]))["replaced_count"] == 1
+    assert summary(root)["Voyage"].tolist() == ["09S"]
+    undo_correction(root, correction_history(root)[0]["id"])
+    assert summary(root)["Net Working (hrs)"].tolist() == [6]
+
+
 def test_store_moved_without_the_kept_file_makes_it_again(corrected):
     path, root = corrected
     before = load(root)

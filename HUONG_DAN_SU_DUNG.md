@@ -48,6 +48,13 @@ Mở **Cần kiểm tra** sau khi nhập tệp, chọn thư mục hoặc để �
 
 Khi một mốc ngưng thiếu giờ kết thúc, đối chiếu sổ làm hàng trước khi điền. Không tự gán số 0. Nếu chỉ sai mã cẩu, xác minh đúng cẩu trước khi sửa. Chuyến chỉ dùng cẩu GS thuê ngoài không cần kiểm tra QC, nên không nằm trong danh sách này.
 
+**Khi ứng dụng báo sai**, cách nhanh nhất là mở Excel gốc, sửa, lưu, đóng Excel rồi nhập lại đúng tệp đó. Giữ nguyên tên tệp thì số mới thay số cũ, kể cả khi sửa ATB. Bản cũ nằm trong **Lịch sử sửa** và lấy lại được. Có hai trường hợp ứng dụng hỏi trước:
+
+- **Sửa tên tàu hoặc số chuyến.** Ứng dụng hỏi đây là sửa lại chuyến cũ hay là chuyến khác. Chọn **Sửa lại** để thay chuyến cũ, **Là chuyến khác** để giữ cả hai, **Để sau** để chưa nhập.
+- **Chuyến đã sửa trong ứng dụng.** Xem mục dưới.
+
+Nếu hai tệp khác tên cùng ghi một chuyến, ứng dụng dùng tệp lưu sau. Khi không rõ tệp nào mới hơn, báo cáo nằm trong **Cần kiểm tra** để bạn chọn.
+
 **Khi Excel mới khác bản đã sửa**, mở **Cần kiểm tra** và chọn báo cáo của chuyến đó. So sánh tệp, tàu và số chuyến trước khi chọn **Giữ bản đang dùng** hoặc **Dùng Excel mới**. Xác nhận thay thế chỉ khi đã kiểm tra các ô của bản mới. Nếu cả hai bản đều thiếu thông tin, giữ nguyên trạng thái chờ để đối chiếu.
 
 **Xem lại thay đổi** trong **Cần kiểm tra → Lịch sử sửa**. Chọn dòng để xem các ô đã sửa và thời điểm lưu. Chỉ dùng **Hoàn tác lần sửa** khi có bản hợp lệ trước đó. Giữ tệp Excel nguồn để có thể đối chiếu và tính lại khi cách tính thay đổi. Với ô công thức mà ứng dụng không tính lại an toàn, hãy sửa và lưu bằng Excel rồi nhập lại.
@@ -161,7 +168,7 @@ Trong bản chạy từ mã nguồn đã cập nhật, mở **Mở Web Dashboard
 - Bản mới có Tổng quan, Tàu, Năng suất QC, Ngưng làm hàng, Hàng hóa, Kế hoạch cầu bến và Hệ thống.
 - **Báo cáo vừa nhập** cho biết lần nhập gần nhất. **Chuyến cần kiểm tra** tách tệp chưa tính khỏi chuyến đã nhập nhưng còn cảnh báo.
 - Tổng giờ ngưng từng tàu lấy từ báo cáo. Phân tích nguyên nhân chỉ dùng các khoảng ngưng đọc được, nên hai số có thể khác nhau. Mở chuyến có cảnh báo để đối chiếu.
-- Kho cũ có thể chưa lưu chi tiết giờ ngưng. Với tệp chưa sửa trong ứng dụng, chọn đúng Excel gốc và nhập lại để tính lại và bổ sung. Báo cáo có số liệu gốc khác với kho sẽ không tự ghi đè. Mở **Cần kiểm tra**, chọn báo cáo đó rồi bấm **Đối chiếu bản Excel** để xem số đang dùng cạnh số của Excel mới, sau đó chọn **Dùng Excel mới** hoặc **Giữ bản đang dùng**. Nếu ATB khác nhau, dòng ATB nằm đầu danh sách. Chỉ thay khi chắc là cùng một chuyến. Nếu Excel mới còn cảnh báo khác, chẳng hạn sai năm, sửa ô đó trước rồi mới thay được. Giữ bản sửa nếu đã sửa trực tiếp trong ứng dụng. Không xóa kho để nhập lại.
+- Kho cũ có thể chưa lưu chi tiết giờ ngưng. Với tệp chưa sửa trong ứng dụng, chọn đúng Excel gốc và nhập lại để tính lại và bổ sung. Nếu Excel đã được sửa, số trong Excel thay số cũ. Giữ bản sửa nếu đã sửa trực tiếp trong ứng dụng. Không xóa kho để nhập lại.
 
 ### Chạy dashboard thủ công cho kỹ thuật/dev
 

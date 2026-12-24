@@ -922,6 +922,8 @@ class ReportProcessor:
                     dest.extend(src[size:])
                     del src[size:]
             identities[path] = worker.review_identity
+            # The same bytes the user was asked about, so a date question is settled as well.
+            approved = bool(fingerprint and approval and tuple(approval[:2]) == (path, fingerprint))
             modified = saved_at(path) if success else None
             if success and fingerprint and not unchanged(path, fingerprint):
                 skip(path, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
@@ -941,19 +943,6 @@ class ReportProcessor:
                         continue
                     previous = name
                     same = verified = True
-                elif success:
-                    trip = voyage(worker.all_vessel_dfs[0].iloc[0])
-                    if trip == current.trip:
-                        reason = ("Báo cáo này đã có từ bản ứng dụng cũ, số liệu khác Excel vừa chọn. "
-                                  "Đang giữ số cũ. Mở Cần kiểm tra để so sánh rồi chọn bản cần dùng.")
-                    elif trip[:2] == current.trip[:2]:
-                        reason = ("Báo cáo này đã có từ bản ứng dụng cũ nhưng ATB khác Excel vừa chọn. "
-                                  "Đang giữ số cũ. Mở Cần kiểm tra để so sánh ATB rồi chọn bản cần dùng.")
-                    else:
-                        reason = (f"Tên tệp này đang dùng cho chuyến {current.vessel} · {current.number}. Chưa nhập. "
-                                  "Nếu Excel đúng là chuyến khác, đổi tên tệp rồi nhập lại.")
-                    skip(path, reason, needs_review=True)
-                    continue
             if not success or not worker.all_vessel_dfs:
                 reason = worker.last_processing_error or "Lỗi trong quá trình xử lý (xem tdr_processor.log)"
                 if name in existing_filenames:
@@ -963,13 +952,13 @@ class ReportProcessor:
             if worker.review_issues:
                 reason = " ".join(worker.review_issues)
                 confirmed = Versions.confirmation(current, worker.review_issues) if trail else ""
-                if not confirmed and not (fingerprint and approval == (path, fingerprint)) and (
+                if not confirmed and not approved and (
                         not fingerprint or not confirm_review or not confirm_review(path, reason)):
                     if fingerprint:
                         date_questions.append((path, fingerprint, reason))
                     if fingerprint:
                         seen[fingerprint] = name
-                    skip(path, ("Đang giữ số cũ. " if verified else "Chưa tính vào số liệu. ") + reason +
+                    skip(path, ("Đang giữ số cũ. " if name in legacy else "Chưa tính vào số liệu. ") + reason +
                          " Sửa Excel rồi nhập lại hoặc chọn tệp trong ứng dụng để xác nhận.",
                          needs_review=True)
                     continue
@@ -983,6 +972,28 @@ class ReportProcessor:
             trip = voyage(worker.all_vessel_dfs[0].iloc[0])
             if fingerprint:
                 seen[fingerprint] = name
+            replaces = None
+            if not (same or refresh):
+                owners = versions.other_calls(name, trip[:2])
+                choice = approval[2] if approved and len(approval) > 2 else None
+                replaces = next((v for v in owners if v.report_id == choice), None)
+                if owners and any(v.trip[:2] == trip[:2] for v in versions.live.values()):
+                    skip(path, f"Tên tệp này đang dùng cho chuyến {owners[0].call}, còn chuyến ghi trong Excel đã có ở "
+                         "tệp khác. Cần đối chiếu.", needs_review=True)
+                    continue
+                if owners and not replaces and choice != "add":
+                    question = (f"Tên tệp này đang dùng cho {', '.join(v.call for v in owners)}. "
+                                f"Excel vừa nhập ghi {' · '.join(worker.review_identity)}.")
+                    if any(versions.trail(v.report_id) for v in owners):
+                        question += " Chuyến cũ có ô đã sửa trong ứng dụng, thay thì các ô đó không còn dùng."
+                    if fingerprint:
+                        # Too many calls under one name to offer each. Then it is a reused name.
+                        date_questions.append((path, fingerprint, question, [
+                            *((f"Sửa lại {v.number}", v.report_id) for v in (owners if len(owners) < 3 else ())),
+                            ("Là chuyến khác", "add")]))
+                    skip(path, question + " Chưa nhập. Nhập lại trong ứng dụng để chọn sửa chuyến cũ hay là chuyến khác.",
+                         needs_review=True)
+                    continue
             if same or refresh:
                 current = versions.live[previous]
                 if current.trip != trip:
@@ -994,6 +1005,7 @@ class ReportProcessor:
             else:
                 version = versions.new(name, fingerprint, modified, trip)
                 version.restored = restored
+                version.replaces = replaces
                 incoming.append((version, path, worker))
 
         for report, worker in versions.choose(incoming, skip):
@@ -1054,6 +1066,7 @@ class ReportProcessor:
                 "review_count": review_count,
                 "review_error": review_error,
                 "replacements": versions.messages,
+                "replaced_count": len(versions.removed),
                 "data_warnings": coverage,
                 "outdated_count": remaining,
                 "time_taken": time_taken,

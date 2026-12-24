@@ -22,6 +22,9 @@ def _name(report):
     return pair or report.filename
 
 
+REPLACED = "Đã thay số cũ của {} chuyến. Bản cũ nằm trong Lịch sử sửa."
+
+
 def card(state: DesktopState, *, drop=True, can_retry=False, can_cancel=False):
     """What the status card says. Pure, so it can be checked without a window.
     Returns kind ('', ok, warn, bad), title, lines, buttons [(label, action name)], progress or None."""
@@ -41,6 +44,8 @@ def card(state: DesktopState, *, drop=True, can_retry=False, can_cancel=False):
                 lines.append(f"và {len(state.reports) - 3} báo cáo khác")
         if state.unchanged:
             lines.append(f"{state.unchanged} tệp đã nhập trước đó, không đổi.")
+        if state.replaced:
+            lines.append(REPLACED.format(state.replaced))
     elif p == Phase.UNCHANGED:
         title = "Không có báo cáo mới"
         if state.unchanged:
@@ -61,6 +66,8 @@ def card(state: DesktopState, *, drop=True, can_retry=False, can_cancel=False):
             lines = [_name(r) for r in (doubtful or state.reports)[:2]]
             if len(doubtful) > 2:
                 lines.append(f"và {len(doubtful) - 2} báo cáo khác trong Cần kiểm tra")
+        if state.replaced:
+            lines.append(REPLACED.format(state.replaced))
         if state.review_notice:
             lines.append(state.review_notice)
         buttons = [("Mở Cần kiểm tra", "open_review")]
@@ -290,7 +297,11 @@ class MainView:
         """A question above the card instead of a dialog. options: [(label, callback or None, kind)]."""
         self.clear_ask()
         self._prompt = text
-        self.ask_text.configure(text=text, wraplength=self.px(430))
+        # Three answers do not fit beside the question, so they go under it.
+        below = len(options) > 2
+        self.ask_text.configure(text=text, wraplength=self.px(740 if below else 430))
+        self.ask_text.pack_configure(side="top" if below else "left")
+        self.ask_buttons.pack_configure(side="top" if below else "right", anchor="w" if below else "center")
         for label, callback, kind in options:
             def run(callback=callback):
                 self.clear_ask()

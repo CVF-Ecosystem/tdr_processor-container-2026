@@ -97,6 +97,24 @@ def test_desktop_defaults_to_hold_and_requires_explicit_matching_confirmation(tm
     assert processor.process_tdr_files([path], approval=approval)["processed_count"] == 1
 
 
+def test_desktop_asks_whether_a_file_corrects_its_call_or_is_another(tmp_path):
+    import main
+    path = tmp_path / "a.xlsx"
+    view = SimpleNamespace(ask=Mock(), _after_import=None)
+    app = SimpleNamespace(view=view, start_processing=Mock(), open_review=Mock())
+    app._ask_dates = lambda pending: main.App._ask_dates(app, pending)
+    app._ask_dates([(path, "sha", "Hỏi", [("Sửa lại 01S", "id1"), ("Là chuyến khác", "add")]), (path, "next", "Ngày")])
+    labels, actions = zip(*[(label, run) for label, run, _ in view.ask.call_args.args[1]])
+    assert labels == ("Sửa lại 01S", "Là chuyến khác", "Để sau")
+    actions[0]()
+    assert app.start_processing.call_args.kwargs["approval"] == (path, "sha", "id1")
+    actions[1]()
+    assert app.start_processing.call_args.kwargs["approval"] == (path, "sha", "add")
+    assert app._date_queue == [(path, "next", "Ngày")]
+    actions[2]()
+    assert "Ngày" in view.ask.call_args.args[0]
+
+
 def test_old_report_still_visible_with_date_warning():
     from dashboard_api import _build_vessels
     row = {"Vessel Name":"A", "Voyage":"01", "Filename":"a.xlsx", "ATB":T,

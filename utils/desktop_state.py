@@ -36,6 +36,7 @@ class DesktopState:
     source: str = ""
     processed: int = 0
     unchanged: int = 0
+    replaced: int = 0  # Calls whose earlier figures this import replaced.
     review_total: Optional[int] = None
     reports: tuple[Report, ...] = ()
     issues: tuple[Report, ...] = ()
@@ -94,5 +95,6 @@ class DesktopState:
         else:
             phase, text = Phase.UNCHANGED, "Không có báo cáo mới."
         return replace(self, phase=phase, message=text, processed=count, unchanged=unchanged,
+                       replaced=result.get("replaced_count", 0) if count else 0,
                        review_total=total, reports=reports, issues=tuple(issues),
                        progress=100 if count else 0, retrying=retrying, review_notice=notice)

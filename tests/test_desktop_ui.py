@@ -18,6 +18,14 @@ def test_card_names_the_ship_only_for_one_report():
     assert many["title"] == "Đã nhập 5 báo cáo" and many["lines"][-1] == "và 2 báo cáo khác"
 
 
+def test_card_says_when_earlier_figures_were_replaced():
+    result = dict(processed_count=1, replaced_count=1, review_count=0, reports=[dict(filename="a.xlsx", vessel="Ship")])
+    for extra in ({}, {"review_error": "Chưa đọc được."}):
+        state = DesktopState().begin("manual").finish({**result, **extra})
+        assert any("Đã thay số cũ của 1 chuyến" in line for line in card(state)["lines"])
+    assert not any("Đã thay" in line for line in card(DesktopState().finish(dict(result, replaced_count=0)))["lines"])
+
+
 def test_card_never_warns_when_nothing_is_new():
     c = card(DesktopState(Phase.UNCHANGED, unchanged=2))
     assert c["kind"] == "" and c["title"] == "Không có báo cáo mới" and not c["buttons"]

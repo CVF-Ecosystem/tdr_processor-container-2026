@@ -23,7 +23,7 @@ from utils.output_store import DATABASE, REPORTS, SUMMARY, TARGETS, check_histor
 from utils.report_versions import outdated_count
 
 
-HELD = "Mở Cần kiểm tra để so sánh rồi chọn"
+ASKED = "chọn sửa chuyến cũ hay là chuyến khác"
 
 
 @pytest.fixture
@@ -89,7 +89,7 @@ def test_legacy_replay_records_only_verified_hash_and_checks_it_first(source, mo
 
 
 @pytest.mark.parametrize("change", ["input", "sql", "csv", "excel", "qc"])
-def test_legacy_difference_with_same_row_count_is_never_trusted(source, change, monkeypatch):
+def test_legacy_difference_is_replaced_by_the_excel_or_asked_about(source, change, monkeypatch):
     proc, path = source
     root = proc.output_dir
     if change == "qc":
@@ -123,10 +123,15 @@ def test_legacy_difference_with_same_row_count_is_never_trusted(source, change, 
     before = digest(root / DATABASE)
     result = proc.process_tdr_files([path])
     assert not result.get("export_failed")
-    reason = result["skipped_details"][0]["reason"]
-    assert ("đổi tên tệp" if change in ("input", "sql") else HELD) in reason
-    assert digest(root / DATABASE) == before
-    assert check_history(root)[1] == {}
+    if change in ("input", "sql"):
+        assert ASKED in result["skipped_details"][0]["reason"]
+        assert digest(root / DATABASE) == before and check_history(root)[1] == {}
+        return
+    assert result["processed_count"] == result["replaced_count"] == 1
+    assert check_history(root) == ({path.name}, {path.name: digest(path)})
+    assert pd.read_csv(root / "data_csv/vessel_summary.csv")["Voyage"].astype(str).tolist() in (["001"], ["1"])
+    if change == "qc":
+        assert pd.read_csv(root / "data_csv/qc_productivity.csv")["Total Conts"].tolist() == [1]
 
 
 START = datetime(2026, 1, 1, 8)
@@ -242,30 +247,31 @@ def test_store_of_an_earlier_release_is_verified_and_recalculated(old_store, ove
     ("E15", timedelta(hours=3)),
 ])
 @pytest.mark.parametrize("overwrite", [False, True])
-def test_store_of_an_earlier_release_refuses_changed_facts(old_store, cell, value, overwrite):
+def test_excel_corrected_by_hand_replaces_the_report_of_an_earlier_release(old_store, cell, value, overwrite):
     proc, path = old_store
+    root = proc.output_dir
     with closing(openpyxl.load_workbook(path)) as book:
         assert book.active[cell].value != value
         book.active[cell] = value
         book.save(path)
-    before = digest(proc.output_dir / DATABASE)
     result = proc.process_tdr_files([path], overwrite=overwrite, confirm_review=lambda *_: True)
-    assert not result["processed_count"]
-    assert HELD in result["skipped_details"][0]["reason"]
-    assert digest(proc.output_dir / DATABASE) == before
-    assert check_history(proc.output_dir)[1] == {}
+    assert result["processed_count"] == result["replaced_count"] == 1 and result["outdated_count"] == 0
+    assert check_history(root) == ({path.name}, {path.name: digest(path)})
+    undo_correction(root, correction_history(root)[0]["id"])
+    assert net_hours(root) == [6] and outdated_count(root) == 1
 
 
 def held_revision(proc, path, **cells):
-    """Import a changed Excel over a report stored by an earlier release."""
+    """Import another Excel of the voyage. The old store cannot tell which of the two is newer."""
+    other = path.with_name("other.xlsx")
     with closing(openpyxl.load_workbook(path)) as book:
         for cell, value in cells.items():
             book.active[cell] = value
-        book.save(path)
-    assert not proc.process_tdr_files([path])["processed_count"]
+        book.save(other)
+    assert not proc.process_tdr_files([other])["processed_count"]
     issue, = [i for i in list_issues(proc.output_dir) if i["id"].startswith("pending:")]
-    assert issue["conflict"] and HELD in issue["reason"]
-    return issue["id"], compare_revision(proc.output_dir, issue["id"])
+    assert issue["conflict"]
+    return issue["id"], compare_revision(proc.output_dir, issue["id"]), other
 
 
 def net_hours(root):
@@ -275,13 +281,13 @@ def net_hours(root):
 def test_changed_report_of_an_earlier_release_can_be_chosen_and_undone(old_store):
     proc, path = old_store
     root = proc.output_dir
-    issue, preview = held_revision(
+    issue, preview, other = held_revision(
         proc, path, B30="Grand Total", N30=150, D12=START + timedelta(hours=4), E12=timedelta(hours=2), E15=timedelta(hours=2))
     assert preview["figures"][:2] == ["Tàu · Giờ Net · Đang dùng 6 · Excel mới 5",
                                       "Tàu · Tổng container · Đang dùng 0 · Excel mới 150"]
     save_changes(root, issue, {}, replace_id=preview["report_id"])
     assert net_hours(root) == [5] and outdated_count(root) == 0
-    assert check_history(root) == ({path.name}, {path.name: digest(path)})
+    assert check_history(root) == ({path.name}, {path.name: digest(other)})
     assert not [i for i in list_issues(root) if i["id"].startswith("pending:")]
     undo_correction(root, correction_history(root)[0]["id"])
     assert net_hours(root) == [6] and check_history(root)[0] == {path.name}
@@ -290,7 +296,7 @@ def test_changed_report_of_an_earlier_release_can_be_chosen_and_undone(old_store
 def test_choice_on_an_earlier_release_is_refused_after_its_figures_change(old_store):
     proc, path = old_store
     root = proc.output_dir
-    issue, preview = held_revision(proc, path, B30="Grand Total", N30=150, E15=timedelta(hours=2))
+    issue, preview, _ = held_revision(proc, path, B30="Grand Total", N30=150, E15=timedelta(hours=2))
     assert compare_revision(root, issue)["report_id"] == preview["report_id"]
     with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
         conn.execute('UPDATE vessel_summary SET "Net Working (hrs)" = 4')
@@ -302,33 +308,30 @@ def test_report_of_an_earlier_release_can_be_kept(old_store):
     proc, path = old_store
     root = proc.output_dir
     before = digest(root / DATABASE)
-    issue, preview = held_revision(proc, path, C44=START + timedelta(minutes=30))
+    issue, preview, other = held_revision(proc, path, C44=START + timedelta(minutes=30))
     assert preview["figures"] == ["Cẩu · GW01 · Bắt đầu · Đang dùng 08:00 · Excel mới 08:30"]
     keep_current(root, issue, preview["report_id"])
-    assert not proc.process_tdr_files([path])["processed_count"]
+    assert not proc.process_tdr_files([other])["processed_count"]
     assert not list_issues(root) and digest(root / DATABASE) == before
 
 
-def test_berthing_time_corrected_in_excel_is_named_first_and_can_be_chosen(old_store):
+def test_berthing_time_corrected_in_excel(old_store):
     proc, path = old_store
     root = proc.output_dir
-    with closing(openpyxl.load_workbook(path)) as book:
-        book.active["O5"] = START - timedelta(hours=1)
-        book.active["B30"], book.active["N30"] = "Grand Total", 150
-        book.save(path)
-    before = digest(root / DATABASE)
-    assert "so sánh ATB" in proc.process_tdr_files([path])["skipped_details"][0]["reason"]
-    assert digest(root / DATABASE) == before
-    issue, = [i for i in list_issues(root) if i["id"].startswith("pending:")]
-    preview = compare_revision(root, issue["id"])
+    cells = dict(O5=START - timedelta(hours=1), B30="Grand Total", N30=150)
+    issue, preview, other = held_revision(proc, path, **cells)
     assert preview["figures"][0] == "Tàu · ATB · Đang dùng 01/01/2026 08:00 · Excel mới 01/01/2026 07:00"
-    save_changes(root, issue["id"], {}, replace_id=preview["report_id"])
+    keep_current(root, issue, preview["report_id"])
+    with closing(openpyxl.load_workbook(other)) as book:
+        book.active["Z99"] = "same file name as the report in use"
+        book.save(path)
+    assert proc.process_tdr_files([path])["replaced_count"] == 1
     assert pd.read_csv(root / "data_csv/vessel_summary.csv")["ATB"].tolist() == ["2026-01-01 07:00:00"]
 
 
 def test_equal_main_figures_point_to_the_reason(old_store):
     proc, path = old_store
-    _, preview = held_revision(proc, path, E6=START + timedelta(hours=9))
+    _, preview, _ = held_revision(proc, path, E6=START + timedelta(hours=9))
     assert preview["figures"] == ["Tàu · ATD · Đang dùng 01/01/2026 16:00 · Excel mới 01/01/2026 17:00"]
     with closing(sqlite3.connect(proc.output_dir / DATABASE)) as conn:
         from utils.source_history import revision_differences
@@ -349,10 +352,12 @@ def test_hour_filled_in_excel_reaches_a_store_written_by_2c67dd9(frozen, name, c
     root, folder = frozen
     proc = ReportProcessor(output_dir=root)
     assert net_hours(root) == [6, 0, 0] and check_history(root)[1] == {}
-    issue, preview = held_revision(
-        proc, folder / name, **{cell: START + timedelta(hours=hour)}, E12=timedelta(hours=1), E15=timedelta(hours=1))
-    assert preview["figures"] == ["Tàu · Giờ Net · Đang dùng 0 · Excel mới 6"]
-    save_changes(root, issue, {}, replace_id=preview["report_id"])
+    with closing(openpyxl.load_workbook(folder / name)) as book:
+        book.active[cell] = START + timedelta(hours=hour)
+        book.active["E12"] = book.active["E15"] = timedelta(hours=1)
+        book.save(folder / name)
+    result = proc.process_tdr_files([folder / name])
+    assert result["processed_count"] == result["replaced_count"] == 1
     stored = pd.read_csv(root / "data_csv/vessel_summary.csv").set_index("Filename")["Net Working (hrs)"]
     assert stored[name] == stored["1 sach.xlsx"] == 6 and len(stored) == 3
     assert not proc.process_tdr_files([folder / name])["processed_count"]
@@ -384,7 +389,7 @@ def test_unchanged_excel_is_recalculated_in_a_store_written_by_2c67dd9(frozen):
 
 
 @pytest.mark.parametrize("name", ["csv", "sql", "excel"])
-def test_store_of_an_earlier_release_needs_all_three_copies(old_store, name):
+def test_store_of_an_earlier_release_is_repaired_from_the_excel(old_store, name):
     proc, path = old_store
     root = proc.output_dir
     if name == "csv":
@@ -399,10 +404,10 @@ def test_store_of_an_earlier_release_needs_all_three_copies(old_store, name):
             ws = book.active
             ws.cell(2, [c.value for c in ws[1]].index("Total Conts") + 1).value = 151
             book.save(target)
-    before = digest(root / DATABASE)
-    result = proc.process_tdr_files([path], overwrite=True)
-    assert HELD in result["skipped_details"][0]["reason"]
-    assert digest(root / DATABASE) == before
+    result = proc.process_tdr_files([path], overwrite=True, confirm_review=lambda *_: True)
+    assert result["processed_count"] == result["replaced_count"] == 1
+    assert pd.read_csv(proc.data_csv_dir / "qc_productivity.csv")["Total Conts"].tolist() == [150]
+    assert pd.read_excel(root / "data_excel" / REPORTS[1][0])["Total Conts"].tolist() == [150]
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
@@ -442,8 +447,9 @@ def test_calculated_value_still_counts_under_the_current_formula(old_store):
     drop_index(root)
     with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
         conn.execute('UPDATE qc_productivity SET "Net working (hrs)" = 1')
-    result = proc.process_tdr_files([path], overwrite=True)
-    assert HELD in result["skipped_details"][0]["reason"]
+    result = proc.process_tdr_files([path], overwrite=True, confirm_review=lambda *_: True)
+    assert result["replaced_count"] == 1
+    assert pd.read_csv(proc.data_csv_dir / "qc_productivity.csv")["Net working (hrs)"].round(2).tolist() == [7.17]
 
 
 def test_dashboard_recovers_on_first_read_after_interruption(source, monkeypatch):
@@ -540,9 +546,11 @@ def test_explicit_reprocess_does_not_claim_a_stale_digest(source, reverse):
     workbook(path, voyage="DIFFERENT")
     batch = [other, path] if reverse else [path, other]
     result = proc.process_tdr_files(batch, overwrite=True, max_workers=2)
-    # A renamed copy of the original remains a duplicate. The new voyage gets its own key.
-    assert result["processed_count"] == result["skipped_count"] == 1
-    assert result["skipped_details"][0]["duplicate_of"] == path.name
+    # A renamed copy of the original remains a duplicate. Only the user can place the other voyage.
+    assert result["processed_count"] == 0 and result["skipped_count"] == 2
+    assert [x["duplicate_of"] for x in result["skipped_details"] if x.get("duplicate_of")] == [path.name]
+    assert check_history(proc.output_dir)[1] == {path.name: digest(other)}
+    assert proc.process_tdr_files([path], approval=(path, digest(path), "add"))["processed_count"] == 1
     hashes = check_history(proc.output_dir)[1]
     assert len(hashes) == 2 and hashes[path.name] == digest(other)
     assert set(hashes.values()) == {digest(p) for p in batch}

@@ -319,7 +319,7 @@ def _correction_history(versions):
                 uid in live and versions.edit_parents.get(uid) in versions.retired
             ), effect="Đang dùng" if uid in live else "Bản đã lưu",
             reason="\n".join(f"{cell} · {latest['before'][cell] or '(trống)'} → {value or '(trống)'}"
-                             for cell, value in latest["after"].items()) or "Đã chọn dùng Excel mới.",
+                             for cell, value in latest["after"].items()) or "Đã thay bằng Excel mới.",
         ))
     return rows
 
@@ -388,6 +388,8 @@ def save_changes(root, issue_id, changes, *, replace_id=None):
             raise ValueError("Cần đủ tên tàu, số chuyến và ATB.")
         if replacing_input and trip[:2] != pair:
             raise ValueError("Excel mới có tên tàu hoặc số chuyến khác bản đang dùng. Cần đối chiếu trong Excel.")
+        if issue_id.startswith("pending:") and not replacing_input and versions.other_calls(path.name, trip[:2]):
+            raise ValueError("Tên tệp này đang dùng cho chuyến khác. Nhập lại tệp Excel để chọn sửa chuyến cũ hay là chuyến khác.")
         if row.get("conflict") and not replacing_input:
             raise ValueError("Cần đối chiếu và xác nhận chọn báo cáo mới trước khi lưu.")
         for pair in (previous_pair, trip[:2]):

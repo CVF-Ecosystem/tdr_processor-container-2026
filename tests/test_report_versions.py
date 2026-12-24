@@ -14,6 +14,7 @@ import pytest
 
 from report_processor import ReportProcessor
 from tests.test_batch_accounting import workbook
+from utils.corrections import correction_history, list_issues, save_changes, undo_correction
 from utils.history_repair import audit_history
 from utils.output_store import DATABASE, TARGETS, check_history, digest
 from utils.report_versions import saved_at, history_warnings
@@ -131,7 +132,11 @@ def test_same_filename_different_voyage_survives_overwrite_and_continues(process
     a = revision(tmp_path / "a.xlsx", 1)
     assert p.process_tdr_files([a])["processed_count"] == 1
     revision(a, 2, voyage="01")
-    assert p.process_tdr_files([a], overwrite=True)["processed_count"] == 1
+    held = p.process_tdr_files([a], overwrite=True)
+    assert not held["processed_count"] and len(check_history(root)[0]) == 1
+    (path, sha, question, options), = held["date_questions"]
+    assert "001" in question and [label for label, _ in options] == ["Sửa lại 001", "Là chuyến khác"]
+    assert p.process_tdr_files([a], approval=(path, sha, "add"))["processed_count"] == 1
     assert len(check_history(root)[0]) == 2
     assert len(history_warnings(root)) == 2
     assert len({r[1] for r in versions(root)}) == 2
@@ -140,6 +145,47 @@ def test_same_filename_different_voyage_survives_overwrite_and_continues(process
         rows = conn.execute('SELECT Voyage,"TDR Status" FROM vessel_summary').fetchall()
         assert {r[0] for r in rows} == {"01", "001"}
         assert all("QC" in row[1] for row in rows)
+
+
+def test_voyage_corrected_in_excel_replaces_the_call_chosen_by_the_user(processor, tmp_path):
+    p, root = processor, processor.output_dir
+    a = revision(tmp_path / "a.xlsx", 1)
+    p.process_tdr_files([a])
+    revision(a, 2, voyage="01")
+    (path, sha, _, options), = p.process_tdr_files([a])["date_questions"]
+    pending, = [i for i in list_issues(root) if i["id"].startswith("pending:")]
+    with pytest.raises(ValueError, match="Nhập lại tệp"):
+        save_changes(root, pending["id"], {"E6": "01/01/2026 21:00"})
+    assert not p.process_tdr_files([a], approval=(path, sha, "stale"))["processed_count"]
+    result = p.process_tdr_files([a], approval=(path, sha, options[0][1]))
+    assert result["processed_count"] == result["replaced_count"] == 1
+    assert check_history(root) == ({a.name}, {a.name: digest(a)})
+    assert not [i for i in list_issues(root) if i["id"].startswith("pending:")]
+    undo_correction(root, correction_history(root)[0]["id"])
+    with closing(sqlite3.connect(root / DATABASE)) as conn:
+        assert conn.execute("SELECT Voyage FROM vessel_summary").fetchall() == [("001",)]
+
+
+def test_corrected_voyage_that_another_file_already_holds_is_compared(processor, tmp_path):
+    p, root = processor, processor.output_dir
+    a, b = revision(tmp_path / "a.xlsx", 1), revision(tmp_path / "b.xlsx", 1, voyage="02")
+    assert p.process_tdr_files([a, b])["processed_count"] == 2
+    revision(a, 2, voyage="02")
+    result = p.process_tdr_files([a])
+    assert not result["processed_count"] and not result["date_questions"]
+    assert "tệp khác" in result["skipped_details"][0]["reason"]
+    assert check_history(root)[0] == {"a.xlsx", "b.xlsx"}
+
+
+def test_same_file_reloaded_replaces_itself_but_never_with_an_older_excel(processor, tmp_path):
+    p, root = processor, processor.output_dir
+    a = revision(tmp_path / "a.xlsx", 5)
+    p.process_tdr_files([a])
+    for hour, atb in ((5, 9), (None, 10), (6, 11)):
+        assert p.process_tdr_files([revision(a, hour, atb=atb)])["replaced_count"] == 1
+    current = digest(a)
+    assert not p.process_tdr_files([revision(a, 2, atb=11, depart=15)])["processed_count"]
+    assert check_history(root)[1] == {a.name: current}
 
 
 def test_legacy_pair_requires_explicit_confirmation_and_is_reversible(processor, tmp_path):

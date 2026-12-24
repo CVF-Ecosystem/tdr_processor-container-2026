@@ -795,10 +795,16 @@ class App(ttkb.Window):  # type: ignore[misc]
     def _ask_dates(self, pending):
         if not pending or self.view._after_import:
             return
-        path, sha, reason = pending[0]
-        def accept():
+        path, sha, reason, *choices = pending[0]
+        def accept(*choice):
             self._date_queue = pending[1:]
-            self.start_processing([path], approval=(path, sha))
+            self.start_processing([path], approval=(path, sha, *choice))
+        if choices:
+            def later():
+                self._ask_dates(pending[1:])
+            options = [(label, lambda choice=choice: accept(choice), "plain") for label, choice in choices[0]]
+            self.view.ask(f"{path.name} · {reason}", [*options, ("Để sau", later, "plain")])
+            return
         self.view.ask(f"{path.name} · {reason}", [
             ("Mở Cần kiểm tra", self.open_review, "main"),
             ("Xác nhận và nhập", accept, "plain"),

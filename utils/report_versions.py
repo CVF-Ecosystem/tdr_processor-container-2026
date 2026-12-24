@@ -240,6 +240,11 @@ class Version:
     vessel: str = ""
     number: str = ""
     restored: list | None = None  # Corrections kept from a store that was deleted.
+    replaces: Version | None = None  # The call the user chose to correct with this Excel.
+
+    @property
+    def call(self):
+        return f"{self.vessel} · {self.number}"
 
     def save(self, conn, active):
         # Keep details by revision, including archived revisions restored later.
@@ -391,6 +396,14 @@ class Versions:
         """Edits of a report, or those kept for this Excel when its store was deleted."""
         return self.trail(report_id) or list(self.waiting.get(sha, ()))
 
+    def other_calls(self, name, pair):
+        """Calls in use under this file name, when none of them is the one now written in the Excel.
+
+        Correcting a ship or voyage and reusing a file name look the same, so only the user can tell.
+        """
+        owners = [v for v in self.live.values() if v.source_name == name]
+        return [] if pair in self.protected_pairs or any(v.trip[:2] == pair for v in owners) else owners
+
     @staticmethod
     def confirmation(version, reasons):
         if version and reasons and all(reason in version.confirmed for reason in reasons):
@@ -449,6 +462,9 @@ class Versions:
         """Decide a complete group at once, independently of scan order."""
         batches = defaultdict(list)
         for version, path, worker in candidates:
+            if version.replaces:
+                yield self.supersede(version.replaces, version), worker
+                continue
             edited = self.protected_pairs.get(version.trip[:2])
             if edited:
                 skip(path, f"Cần đối chiếu với {edited.alias}. {EDIT_CONFLICT} "
@@ -471,7 +487,11 @@ class Versions:
                 continue
             group = existing + [item[0] for item in items]
             labels = ", ".join(f"{v.source_name} ({(v.sha256 or v.report_id)[:8]})" for v in group)
-            if len(group) > 1 and (
+            # The report is typed by hand: a file corrected in Excel and imported again replaces itself.
+            own = self.own_revision(existing, items)
+            if own:
+                existing, group = [own], [own, items[0][0]]
+            if len(group) > 1 and not own and (
                 len(existing) > 1
                 or not all(pair)
                 or not all(v.trip[2] for v in group)
@@ -481,13 +501,13 @@ class Versions:
                     skip(path, f"Cần đối chiếu tàu, chuyến và ATB của {labels}.")
                 continue
             old = existing[0] if existing else None
-            if len(group) > 1 and (
+            if len(group) > 1 and not own and (
                 not all(v.modified for v in group) or len({v.modified for v in group}) != len(group)
             ):
                 for _, path, _ in items:
                     skip(path, f"Cần đối chiếu giờ lưu trong Excel của {labels}.")
                 continue
-            newest = max(group, key=lambda v: v.modified or "")
+            newest = items[0][0] if own else max(group, key=lambda v: v.modified or "")
             for item, path, worker in items:
                 if item is newest:
                     continue
@@ -504,13 +524,31 @@ class Versions:
             if newest is old:
                 continue
             worker = next(worker for item, _, worker in items if item is newest)
-            new = self.new(newest.source_name, newest.sha256, newest.modified, newest.trip, old)
-            self.replace(old, new)
+            new = self.supersede(old, newest)
             if newest.restored:
                 self.new_edits.append((new.report_id, None, newest.restored[-1].get("saved") or "",
                                        json.dumps(newest.restored, ensure_ascii=False)))
                 self.messages.append(f"Đã lấy lại các ô đã sửa của {new.alias}.")
             yield new, worker
+
+    @staticmethod
+    def own_revision(existing, items):
+        """The report in use that came from this very file name, unless the incoming Excel is the older one."""
+        incoming = items[0][0]
+        same = [v for v in existing if v.source_name == incoming.source_name]
+        if len(items) != 1 or len(same) != 1 or (
+                same[0].modified and incoming.modified and incoming.modified < same[0].modified):
+            return None
+        return same[0]
+
+    def supersede(self, old, newest):
+        new = self.new(newest.source_name, newest.sha256, newest.modified, newest.trip, old)
+        self.replace(old, new)
+        if old and not newest.restored:
+            # Listed in the edit history, where the previous report can be taken back.
+            self.new_edits.append((new.report_id, old.report_id,
+                                   datetime.now(timezone.utc).isoformat(timespec="microseconds"), "[]"))
+        return new
 
     def stamp_summary(self, frame, qc):
         actual = set(qc["Filename"]) if "Filename" in qc else set()
