@@ -15,6 +15,7 @@ try:
         find_label_row_col,
         excel_to_time,
         parse_excel_datetime,
+        elapsed_hours,
         parse_time_duration,
         get_column_letter,  # Đảm bảo get_column_letter được import nếu dùng trong logging của extract
     )
@@ -296,7 +297,8 @@ class DataExtractor:
                 else:
                     col = col_letter_to_index(letter)
                     begin, end = col - 2, col - 1
-                info[field] = parse_time_duration(self.worksheet.cell(total, col).value)
+                info[field] = elapsed_hours(
+                    self.worksheet.cell(total, col).value, self.worksheet.parent.epoch)
                 # The remark can follow a spacer or a merged Hours cell.
                 # Never cross from discharge into the loading block.
                 boundary = next((c for label, c in layout if label == "from" and c > col),
@@ -740,10 +742,13 @@ class DataExtractor:
                     ):
                         continue
                     dur_from_file = parse_time_duration(hrs_raw)
-                    if isinstance(hrs_raw, datetime) and hrs_raw.year in (1900, 1904):
+                    if isinstance(hrs_raw, datetime):
                         # An Excel h:mm cell may contain multiple full days.
-                        from openpyxl.utils.datetime import to_excel
-                        dur_from_file = round(to_excel(hrs_raw, self.worksheet.parent.epoch) * 24, 2)
+                        elapsed = elapsed_hours(hrs_raw, self.worksheet.parent.epoch)
+                        if elapsed < 0 or hrs_raw.year in (1900, 1904):
+                            dur_from_file = elapsed
+                        elif from_raw is None:
+                            dur_from_file = float("nan")  # Only the date of To is left in the cell.
                     from_p = parse_excel_datetime(
                         from_raw,
                         ref_date_for_delay_calc,
@@ -779,7 +784,7 @@ class DataExtractor:
                             f"DUR_MISMATCH: QC='{qc_name_d}',Stop='{stop_label_text}',R={current_data_row}. FileHrs={dur_from_file:.2f}, CalcHrs={dur_calc:.2f}. Using FileHrs."
                         )
                         dur_use = dur_from_file
-                    if dur_use > 0 or dur_from_file < 0:
+                    if dur_use > 0 or not dur_from_file >= 0:
                         err_c, err_t = classify_error_code(err_rem_s)
                         delay_list.append(
                             {

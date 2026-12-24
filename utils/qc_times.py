@@ -125,10 +125,12 @@ def _window(q, crane, dates, intervals, issues):
 
 
 def _prepare(d, issues, legend_d):
+    start, end = _second(d.get("From Time")), _second(d.get("To Time"))
     if d.get("Invalid Duration") or (d.get("Duration (hrs)") or 0) < 0:
         issues.add("Giờ ngưng làm hàng âm")
+        if start is None or end is None:
+            issues.add("Thiếu hoặc sai giờ ngưng làm hàng")
         return None
-    start, end = _second(d.get("From Time")), _second(d.get("To Time"))
     duration = _reported(d.get("Duration (hrs)"))
     if start is None or end is None or end <= start:
         issues.add("Thiếu hoặc sai giờ ngưng làm hàng")

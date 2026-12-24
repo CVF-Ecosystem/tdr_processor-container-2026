@@ -603,7 +603,7 @@ OPERATION_TYPE_SORT_ORDER = {
 
 # Output Column Mapping & Order (for DataFrame rename and column selection)
 # Increment when a stored calculation changes, independent of app releases.
-FORMULA_VERSION = "TDR-2026.12.23-QC2"
+FORMULA_VERSION = "TDR-2026.12.24-QC3"
 FORMULA_VERSION_COL = "Formula Version"
 VESSEL_COL_RENAMES_OUTPUT = {}  # Empty mapping - no renaming needed
 VESSEL_COLS_OUTPUT_ORDER = [

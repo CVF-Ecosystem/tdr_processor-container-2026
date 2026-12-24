@@ -16,7 +16,7 @@ import logging
 import re
 from datetime import datetime, time, date, timedelta
 import pandas as pd
-from openpyxl.utils.datetime import from_excel as openpyxl_from_excel
+from openpyxl.utils.datetime import WINDOWS_EPOCH, from_excel as openpyxl_from_excel, to_excel
 from openpyxl.utils import get_column_letter
 
 try:
@@ -594,6 +594,19 @@ def parse_excel_datetime(
         )
 
     return None
+
+
+def elapsed_hours(value, epoch=None) -> float:
+    """Hours held by a cell that Excel calculated as To minus From.
+
+    With a time format such as h:mm the reader returns the result as a date. Whole
+    days are then part of the duration, and a missing clock leaves a result many
+    years long: negative without To, positive without From. Never keep only the
+    clock part, which would look like a plausible stop.
+    """
+    if isinstance(value, datetime):
+        return round(to_excel(value, epoch or WINDOWS_EPOCH) * 24, 2)
+    return parse_time_duration(value)
 
 
 def parse_time_duration(time_val) -> float:  # Parses duration into hours (float)
