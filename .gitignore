@@ -75,6 +75,7 @@ tdr_processor.log
 # Backup and temporary files
 backup/
 *.bak
+*.ban-sua.json*
 *.tmp
 *~
 .~*

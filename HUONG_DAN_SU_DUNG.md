@@ -46,13 +46,15 @@ Mở **Cần kiểm tra** sau khi nhập tệp, chọn thư mục hoặc để �
 - **Sửa trên ứng dụng** nếu đã có đủ thông tin để đối chiếu. Chọn trường cần sửa, nhập giá trị mới, kiểm tra các thay đổi rồi chọn **Lưu và tính lại**. Có thể sửa nhiều ô trong một lượt. Dùng ngày giờ theo mẫu `25/06/2026 14:30`. Ứng dụng lưu vào kho, tính lại báo cáo Excel và CSV. Làm mới Dashboard để xem kết quả. Không cần nhập lại tệp.
 - **Xuất danh sách Excel** để phân công kiểm tra. Tệp này ghi các vấn đề tại thời điểm xuất và đường dẫn nội bộ. Dùng **Mở Excel gốc** để sửa báo cáo nguồn, lưu và đóng Excel rồi chọn lại báo cáo đó. Nếu thư mục đang được theo dõi, ứng dụng sẽ nhận bản đã lưu. Không nhập bảng danh sách lỗi như một báo cáo TDR.
 
-Khi một mốc ngưng thiếu giờ kết thúc, đối chiếu sổ làm hàng trước khi điền. Không tự gán số 0. Nếu chỉ sai mã cẩu, xác minh đúng cẩu trước khi sửa. Thông báo thiếu QC không nhất thiết là nhập sai, chẳng hạn báo cáo chỉ dùng thiết bị GS.
+Khi một mốc ngưng thiếu giờ kết thúc, đối chiếu sổ làm hàng trước khi điền. Không tự gán số 0. Nếu chỉ sai mã cẩu, xác minh đúng cẩu trước khi sửa. Chuyến chỉ dùng cẩu GS thuê ngoài không cần kiểm tra QC, nên không nằm trong danh sách này.
 
 **Khi Excel mới khác bản đã sửa**, mở **Cần kiểm tra** và chọn báo cáo của chuyến đó. So sánh tệp, tàu và số chuyến trước khi chọn **Giữ bản đang dùng** hoặc **Dùng Excel mới**. Xác nhận thay thế chỉ khi đã kiểm tra các ô của bản mới. Nếu cả hai bản đều thiếu thông tin, giữ nguyên trạng thái chờ để đối chiếu.
 
 **Xem lại thay đổi** trong **Cần kiểm tra → Lịch sử sửa**. Chọn dòng để xem các ô đã sửa và thời điểm lưu. Chỉ dùng **Hoàn tác lần sửa** khi có bản hợp lệ trước đó. Giữ tệp Excel nguồn để có thể đối chiếu và tính lại khi cách tính thay đổi. Với ô công thức mà ứng dụng không tính lại an toàn, hãy sửa và lưu bằng Excel rồi nhập lại.
 
-**Khi chuyển máy hoặc cập nhật**, thoát hẳn ứng dụng và sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Chép nguyên bộ vào bản mới trước lần nhập đầu tiên. Nếu ứng dụng báo không thấy kho đã dùng, dừng nhập và kiểm tra thư mục đó. Không ghép lẻ tệp giữa hai kho. Chỉ nhập lại Excel nguồn sẽ không khôi phục những lần sửa trực tiếp đã mất.
+**Khi chuyển máy hoặc cập nhật**, thoát hẳn ứng dụng và sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Chép nguyên bộ vào bản mới trước lần nhập đầu tiên. Nếu ứng dụng báo không thấy kho đã dùng, dừng nhập và kiểm tra thư mục đó. Không ghép lẻ tệp giữa hai kho. Chép kèm tệp `outputs.ban-sua.json` nằm cạnh thư mục `outputs`.
+
+**Nếu lỡ mất thư mục `outputs`**, chọn lại các tệp Excel gốc. Ứng dụng lấy lại các ô đã sửa từ tệp `outputs.ban-sua.json`, với điều kiện Excel gốc không đổi nội dung kể từ lần sửa. Nút **Hoàn tác lần sửa** không dùng được cho các lần sửa lấy lại theo cách này. Nếu chuyến có thêm một Excel khác mới hơn, ứng dụng để chuyến đó trong **Cần kiểm tra** cho bạn chọn. Không xóa hoặc sửa tay tệp `outputs.ban-sua.json`.
 
 Giờ ngưng của tàu và cẩu phải nằm trong khoảng từ lúc cập cầu đến lúc rời cầu. Khi chuyến qua đêm, nhập cả ngày cho từng mốc. Nếu một dòng chỉ có tổng giờ ngưng, ứng dụng giữ số giờ đó khi sửa dòng khác. Đối chiếu sổ làm hàng để bổ sung giờ bắt đầu và kết thúc.
 

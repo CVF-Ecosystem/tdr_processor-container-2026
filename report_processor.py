@@ -12,6 +12,7 @@ from datetime import (
 import time as time_module  # Use 'time_module' to avoid naming conflict with datetime.time
 from typing import Dict, List, Optional, Any
 
+from utils import saved_edits
 from utils.report_review import review_reasons
 from utils.output_store import OutputBusyError, check_history, digest, output_lock, stage_outputs
 from utils.report_versions import (
@@ -632,6 +633,7 @@ class ReportProcessor:
                     final_dataframes_for_csv[filename] = final_df
             staged._save_csv_files(final_dataframes_for_csv)
             staged._save_sqlite(final_dataframes_for_csv)
+        saved_edits.keep(self.output_dir)
 
     def revision_choices(self):
         """Read-only proposals for pre-existing duplicates. Never choose on upgrade."""
@@ -795,6 +797,7 @@ class ReportProcessor:
 
         # Resolve verified originals before renamed copies. The source name alone
         # never authorizes deleting an earlier voyage.
+        saved_edits.keep(self.output_dir)
         versions = self.versions = Versions(self.output_dir, hashes)
         self.backfilled = {}
         legacy = existing_filenames - hashes.keys()
@@ -858,6 +861,7 @@ class ReportProcessor:
             if not previous and fingerprint in ignored:
                 skip(path, "Đã được xử lý: đã chọn giữ báo cáo đang dùng.")
                 continue
+            restored = None
             if trail and not refresh:
                 # Watch and a forced replay of the unedited source must not
                 # silently discard a correction committed in the application.
@@ -886,6 +890,9 @@ class ReportProcessor:
                     skip(path, f"Bản đã lưu trong lịch sử của {retired[fingerprint].source_name}. Muốn lấy lại, dùng chức năng phục hồi riêng.")
                 continue
 
+            if not previous and name not in legacy:
+                # The results were deleted since. The cells typed in the application come back.
+                trail = restored = versions.waiting.get(fingerprint)
             if update_status_callback:
                 update_status_callback(f"Processing...: {name} ({idx+1}/{total_files})")
             if trail:
@@ -976,7 +983,9 @@ class ReportProcessor:
                 versions.added[previous] = current
                 accept(current, worker)
             else:
-                incoming.append((versions.new(name, fingerprint, modified, trip), path, worker))
+                version = versions.new(name, fingerprint, modified, trip)
+                version.restored = restored
+                incoming.append((version, path, worker))
 
         for report, worker in versions.choose(incoming, skip):
             # A newer revision in this batch supersedes a same-byte reprocess.

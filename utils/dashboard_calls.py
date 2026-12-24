@@ -16,7 +16,7 @@ from utils.corrections import INDEX, _pending_reason, pending_sources
 from utils.report_versions import voyage as voyage_identity, REVISION, REVISION_DETAIL
 from utils.qc_times import crane_key
 from utils.report_review import date_checks
-from utils.report_versions import NO_QC, REVIEW, _tables
+from utils.report_versions import NO_QC, REVIEW, _tables, gs_only
 
 _NUMBERS = {
     "stay": "Portstay (hrs)", "gross": "Gross Working (hrs)", "stop": "Break time (hrs)",
@@ -191,9 +191,9 @@ def build_calls(db, vessels, qc, delays, cargo, warnings, invalid, report_id):
         if detail is None:
             detail = _legacy_detail(cranes[alias], events[alias])
             flag("history", "Thiếu chi tiết", "Chọn lại Excel gốc để cập nhật chi tiết giờ ngưng và QC.")
-        if not detail["qc"]:
+        if not detail["qc"] and not gs_only(detail):
             flag("missing_qc", *_MISSING.get(detail["qcIssue"], _MISSING["unread"]))
-        else:
+        elif detail["qc"]:
             reasons = list(dict.fromkeys(q["review"] for q in detail["qc"] if q["review"]))
             if {d["crane"] for d in detail["delays"]} - {q["crane"] for q in detail["qc"]}:
                 reasons.append("Có giờ ngưng chưa ghép được với cẩu.")

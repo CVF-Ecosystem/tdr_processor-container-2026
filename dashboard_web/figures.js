@@ -77,8 +77,10 @@ function qcStats(c, x) {
 const stopped = x => x.port + x.line + x.force;
 const unmatched = c => [...new Set(c.delays.map(d => d.crane).filter(k => !c.qc.some(x => x.crane === k)))];
 const isRevision = c => c.flags.some(f => f.kind === "revision");
+// Hired GS equipment only: nothing is missing, so the call is not listed among those to check
+const noCranes = c => c.qcIssue === "gs" ? L("Tàu dùng thiết bị GS, không có số liệu QC", "Worked with GS equipment, no QC figures") : L("Chưa có số liệu QC", "No QC figures yet");
 function heldWhy(c) {
-  if (!c.qc.length) return c.flags.find(f => f.kind === "missing_qc")?.detail || L("Chưa có số liệu QC", "No QC figures yet");
+  if (!c.qc.length) return c.flags.find(f => f.kind === "missing_qc")?.detail || noCranes(c);
   const said = new Map();  // a reason shared by the whole call is said once, a crane's own reason keeps its name
   for (const x of c.qc) for (const s of (x.review || (QC7.includes(x.crane) ? "" : L(`Mã ${x.crane} không có trong 7 cẩu của cảng. Sửa mã trong Excel rồi nhập lại`, `Code ${x.crane} is not one of the 7 port cranes. Correct it in Excel and import again`))).split(/\.\s+|\.$/).filter(Boolean)) said.set(s, [...(said.get(s) || []), x.crane]);
   const out = [...said].map(([s, who]) => /^(Mã|Code) /.test(s) || s.includes("trong Excel") || (who.length === c.qc.length && who.length > 1) || who.every(k => s.startsWith(k)) ? s : `${who.join(", ")}: ${s}`);

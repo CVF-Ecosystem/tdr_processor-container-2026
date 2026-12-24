@@ -19,6 +19,7 @@ import pandas as pd
 
 import config
 from utils.output_store import DATABASE, REPORTS, digest
+from utils.saved_edits import waiting
 
 EDIT_CONFLICT = "Chuyến đã sửa trong ứng dụng."
 STATUS = "TDR Status"
@@ -99,6 +100,25 @@ def formula_notice(count):
             if count else "")
 
 
+def gs_only(detail):
+    """The report lists hired GS equipment and no shore crane, so no QC figure is missing."""
+    detail = json.loads(detail) if isinstance(detail, str) else detail or {}
+    return detail.get("qcIssue") == "gs" and not detail.get("qc") and not detail.get("delays")
+
+
+def gs_ids(conn):
+    if "_tdr_web_detail" not in _tables(conn):
+        return set()
+    return {uid for uid, detail in conn.execute("SELECT report_id, detail FROM _tdr_web_detail") if gs_only(detail)}
+
+
+def gs_reports(conn):
+    """Aliases of the calls in use that only had GS. The owner confirmed these need no check."""
+    ids = gs_ids(conn)
+    return {alias for alias, uid in conn.execute(
+        "SELECT alias, report_id FROM _tdr_versions WHERE active=1") if uid in ids} if ids else set()
+
+
 def history_warnings(root):
     """Return named coverage gaps, including on installations predating the index."""
     if not (Path(root) / DATABASE).is_file():
@@ -116,11 +136,13 @@ def history_warnings(root):
             ]
     with closing(_connect(root)) as conn:
         tables = _tables(conn)
+        gs = gs_reports(conn)
         issues = []
         if "_tdr_history_issues" in tables:
             issues.extend(
                 dict(filename=r[0], reason=issue_note(r[1]), report_id=r[0])
                 for r in conn.execute("SELECT DISTINCT filename,reason FROM _tdr_history_issues")
+                if r[0] not in gs or r[1] not in ("missing_qc", "source_has_no_qc")
             )
         if "vessel_summary" not in tables:
             return issues
@@ -133,7 +155,7 @@ def history_warnings(root):
             if "qc_productivity" in tables
             else set()
         )
-        for name, reason in statuses(vessels, qc).items():
+        for name, reason in statuses(vessels, qc | gs).items():
             if reason and not any(i["filename"] == name and i["reason"] == reason for i in issues):
                 issues.append(dict(filename=name, reason=reason, report_id=ids.get(name, name)))
         grouped = {}
@@ -214,6 +236,7 @@ class Version:
     confirmed: str = ""
     vessel: str = ""
     number: str = ""
+    restored: list | None = None  # Corrections kept from a store that was deleted.
 
     def save(self, conn, active):
         # Keep details by revision, including archived revisions restored later.
@@ -291,7 +314,8 @@ class Versions:
         self.edit_parents = {}
         self.edit_dates = {}
         self.protected_pairs = {}
-        self.new_edit = None
+        self.new_edits = []
+        self.gs = set()
         self.live = {}
         self.outdated = set()
         self.retired = {}
@@ -301,10 +325,12 @@ class Versions:
         self.messages = []
         self.issues = []
         self.root = root
+        self.waiting = waiting(root)
         if not (root / DATABASE).exists():
             return
         with closing(_connect(root)) as conn:
             tables = _tables(conn)
+            self.gs = gs_ids(conn)
             if "_tdr_history_issues" in tables:
                 self.issues = list(conn.execute("SELECT DISTINCT filename,reason FROM _tdr_history_issues"))
             if "_tdr_edits" in tables:
@@ -358,6 +384,10 @@ class Versions:
     def trail(self, report_id):
         return json.loads(self.edits.get(report_id, "[]"))
 
+    def trail_for(self, report_id, sha):
+        """Edits of a report, or those kept for this Excel when its store was deleted."""
+        return self.trail(report_id) or list(self.waiting.get(sha, ()))
+
     @staticmethod
     def confirmation(version, reasons):
         if version and reasons and all(reason in version.confirmed for reason in reasons):
@@ -402,11 +432,11 @@ class Versions:
                                 AND reason IN ('missing_qc','source_has_no_qc','missing_source','unverified_source')""",
                     (alias,),
                 )
-        if self.new_edit:
+        if self.new_edits:
             conn.execute("""CREATE TABLE IF NOT EXISTS _tdr_edits(
                 report_id TEXT PRIMARY KEY, previous_id TEXT, saved TEXT NOT NULL,
                 changes TEXT NOT NULL)""")
-            conn.execute("INSERT INTO _tdr_edits VALUES (?,?,?,?)", self.new_edit)
+            conn.executemany("INSERT INTO _tdr_edits VALUES (?,?,?,?)", self.new_edits)
         for ver in self.archive:
             ver.save(conn, False)
         for ver in self.added.values():
@@ -424,6 +454,18 @@ class Versions:
             batches[version.trip[:2]].append((version, path, worker))
         for pair, items in batches.items():
             existing = [v for v in self.live.values() if v.trip[:2] == pair]
+            for edited in [item for item in items if item[0].restored]:
+                # A correction is only set aside for another file by the user, never by save time alone.
+                rivals = [v for v in [*existing, *(item[0] for item in items)] if v is not edited[0]
+                          and not (v.modified and edited[0].modified and v.modified < edited[0].modified)]
+                held = [edited] if any(v in rivals for v in existing) else [i for i in items if i[0] in rivals]
+                for item in held:
+                    other = rivals[0] if item is edited else edited[0]
+                    skip(item[1], f"Cần đối chiếu với {other.source_name}. {EDIT_CONFLICT} "
+                         "Chưa nhập Excel này.", needs_review=True)
+                items = [item for item in items if item not in held]
+            if not items:
+                continue
             group = existing + [item[0] for item in items]
             labels = ", ".join(f"{v.source_name} ({(v.sha256 or v.report_id)[:8]})" for v in group)
             if len(group) > 1 and (
@@ -461,13 +503,21 @@ class Versions:
             worker = next(worker for item, _, worker in items if item is newest)
             new = self.new(newest.source_name, newest.sha256, newest.modified, newest.trip, old)
             self.replace(old, new)
+            if newest.restored:
+                self.new_edits.append((new.report_id, None, newest.restored[-1].get("saved") or "",
+                                       json.dumps(newest.restored, ensure_ascii=False)))
+                self.messages.append(f"Đã lấy lại các ô đã sửa của {new.alias}.")
             yield new, worker
 
     def stamp_summary(self, frame, qc):
         actual = set(qc["Filename"]) if "Filename" in qc else set()
-        notes = statuses(frame.to_dict("records"), actual)
+        current = {**{a: v for a, v in self.live.items() if a not in self.removed}, **self.added}
+        gs = {a for a, v in current.items()
+              if (gs_only(v.web_detail) if v.web_detail else v.report_id in self.gs)}
+        notes = statuses(frame.to_dict("records"), actual | gs)
         for alias, reason in self.issues:
-            if alias in self.removed or alias in self.added:
+            if alias in self.removed or alias in self.added or (
+                    alias in gs and reason in ("missing_qc", "source_has_no_qc")):
                 continue
             message = issue_note(reason)
             if alias in notes:
@@ -480,8 +530,7 @@ class Versions:
                     notes[name] += f" {alias}: {message}"
         frame[STATUS] = frame["Filename"].map(notes)
         stored = dict(self.edits)
-        if self.new_edit:
-            stored[self.new_edit[0]] = self.new_edit[-1]
+        stored.update((edit[0], edit[-1]) for edit in self.new_edits)
         revisions, details = {}, {}
         for alias, version in {**self.live, **self.added}.items():
             trail = json.loads(stored.get(version.report_id, "[]"))

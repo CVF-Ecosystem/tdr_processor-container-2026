@@ -289,3 +289,53 @@ def test_moved_failed_revision_is_not_hidden_by_older_active_report(tmp_path, mo
     later = revision(path.with_name("accepted.xlsx"), 7, voyage="01S", depart=17)
     assert p.process_tdr_files([later])["processed_count"] == 1
     assert not any(row["id"].startswith("pending:") for row in list_issues(root))
+
+
+def crane_rows(path, *rows):
+    with closing(openpyxl.load_workbook(path)) as book:
+        ws = book.active
+        ws["B41"] = "CRANES PRODUCTIVITY"
+        ws["J12"], ws["K12"], ws["K15"] = datetime(2026, 1, 1, 11), timedelta(hours=1), timedelta(hours=1)
+        for column, label in zip("BCDEFK", ("QC No.", "Start", "End", "Gross working", "Delay times", "Total (Conts)")):
+            ws[column + "42"] = label
+        for n, (code, clock, boxes) in enumerate(rows, 44):
+            ws[f"B{n}"], ws[f"K{n}"] = code, boxes
+            if clock:
+                ws[f"C{n}"], ws[f"D{n}"] = datetime(2026, 1, 1, 8), datetime(2026, 1, 1, 12)
+        book.save(path)
+
+
+@pytest.mark.parametrize("rows,listed", [
+    ([("GS", True, 20)], False),
+    ([("GS", True, 20), ("GW01", False, None)], False),  # An empty slot of the form.
+    ([("GS", True, 20), ("GW01", False, 90)], True),  # A crane that worked, with its clock left out.
+    ([("GW01", False, 90), ("GS", True, 20)], True),
+    ([], True),
+])
+def test_call_with_hired_gs_only_needs_no_check(tmp_path, monkeypatch, rows, listed):
+    from desktop_ui.main_view import card
+    from utils.dashboard_calls import build_calls
+    from utils.desktop_state import DesktopState
+    from utils.report_versions import NO_QC, STATUS, history_warnings
+
+    path, root, processor = data(tmp_path, monkeypatch)
+    crane_rows(path, *rows)
+    result = processor.process_tdr_files([path], confirm_review=lambda *_: True)
+    assert result["processed_count"] == 1
+    assert [i["scope"] for i in list_issues(root)] == ["QC"] * listed
+    assert bool(history_warnings(root)) == listed
+    assert card(DesktopState().finish(result))["kind"] == ("warn" if listed else "ok")
+    status = pd.read_excel(root / SUMMARY)[STATUS].fillna("")[0]
+    assert (NO_QC in status) == listed
+    # Another import rewrites the table and must keep what is known of this call.
+    other = tmp_path / "other.xlsx"
+    workbook(other, voyage="09S")
+    processor.process_tdr_files([other], confirm_review=lambda *_: True)
+    table = pd.read_excel(root / SUMMARY).set_index("Filename")[STATUS].fillna("")
+    assert (NO_QC in table[path.name]) == listed and NO_QC in table["other.xlsx"]
+    frames = pd.read_csv(root / "data_csv/vessel_summary.csv")
+    empty = pd.DataFrame(columns=["Filename"])
+    calls = build_calls(root / DATABASE, frames, empty, empty, empty, history_warnings(root), [], lambda row: None)["calls"]
+    call = next(c for c in calls if c["source"] == path.name)
+    assert any(f["kind"] == "missing_qc" for f in call["flags"]) == listed
+    assert listed or call["qcIssue"] == "gs"

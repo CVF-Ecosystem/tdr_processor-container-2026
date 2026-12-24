@@ -24,8 +24,10 @@ except ImportError:
 def read_table(path, sheet_name, **options):
     """pd.read_excel for a sheet of ours. pandas still decides every column type."""
     with pd.ExcelFile(path, engine="openpyxl") as book:
-        reader = book._reader
-        full = reader.get_sheet_data
+        reader = getattr(book, "_reader", None)
+        full = getattr(reader, "get_sheet_data", None)
+        if full is None:  # Another pandas, with other internals.
+            return book.parse(sheet_name=sheet_name, **options)
 
         def quick(sheet, *args, **kwargs):
             try:

@@ -14,7 +14,7 @@ from pathlib import Path
 import openpyxl
 
 from utils.output_store import DATABASE, check_history, digest, output_lock
-from utils.report_versions import EDIT_CONFLICT, Versions, _connect, _tables, saved_at, voyage
+from utils.report_versions import EDIT_CONFLICT, Versions, _connect, _tables, gs_reports, saved_at, voyage
 
 # Also needed when no report has yet been accepted. Never keep a second
 # workbook or a copy of the calculated reports in this file.
@@ -130,6 +130,7 @@ def _issues(root):
             if "qc_productivity" in tables:
                 for row in conn.execute("SELECT * FROM qc_productivity"):
                     qc[row["Filename"]].append(dict(row))
+            gs = gs_reports(conn)
             summaries = conn.execute("SELECT * FROM vessel_summary") if "vessel_summary" in tables else []
             for raw in summaries:
                 r = dict(raw)
@@ -150,11 +151,11 @@ def _issues(root):
                                        else "Net tàu đang dùng tổng ghi trên báo cáo",
                                        hint="Đối chiếu giờ bắt đầu và kết thúc ngưng ở cột dỡ và xếp."))
                 rows = qc[alias]
-                if not rows:
+                if not rows and alias not in gs:
                     issues.append(dict(**common, scope="QC", location="Cranes Productivity",
                                        reason="Không có dòng cẩu QC trong dữ liệu đã đọc.",
                                        effect="Đã tính tàu, chưa tính QC",
-                                       hint="Nếu chỉ có GS thì giữ riêng. Nếu thiếu bảng, bổ sung trong Excel rồi nhập lại."))
+                                       hint="Nếu thiếu bảng, bổ sung trong Excel rồi nhập lại."))
                 problems = list(dict.fromkeys(x["QC Check"] for x in rows if x.get("QC Check")))
                 if problems:
                     if len(problems) > 1:
@@ -236,7 +237,7 @@ def edit_fields(root, issue_id):
     with output_lock(root):
         _, path, sha = _resolve(root, issue_id)
         versions = Versions(root, {})
-        history = versions.trail(issue_id.removeprefix("live:"))
+        history = versions.trail_for(issue_id.removeprefix("live:"), sha)
     with _workbook(path, sha, history) as book:
         return fields(book.active)
 
@@ -265,7 +266,7 @@ def compare_revision(root, issue_id):
         current = _current_for(versions, pair)
         if not current:
             raise ValueError("Không xác định được một bản đang dùng. Kiểm tra số chuyến và ATB trong Excel.")
-        with _workbook(path, sha, []) as book:
+        with _workbook(path, sha, versions.waiting.get(sha, [])) as book:
             values = {f["key"]: f for f in fields(book.active)}
         edited = {cell: (edit.get("labels", {}).get(cell), value)
                   for edit in versions.trail(current.report_id) for cell, value in edit["after"].items()}
@@ -350,7 +351,7 @@ def save_changes(root, issue_id, changes, *, replace_id=None):
             old = _current_for(versions, pair)
             if not row.get("conflict") or not old or old.report_id != replace_id:
                 raise ValueError("Bản đang dùng đã đổi. Hãy mở lại để đối chiếu.")
-        history = versions.trail(uid)
+        history = versions.trail_for(uid, sha)
         processor = ReportProcessor(input_dir=path.parent, output_dir=root)
         with _workbook(path, sha, history) as book:
             ws = book.active
@@ -402,8 +403,8 @@ def save_changes(root, issue_id, changes, *, replace_id=None):
             history.append(dict(saved=saved, previous_pair=previous_pair,
                                 labels={key: editable[key]["label"] for key in changes},
                                 before={key: values[key] for key in changes}, after=changes))
-        versions.new_edit = (new.report_id, old.report_id if old else None, saved,
-                             json.dumps(history, ensure_ascii=False))
+        versions.new_edits.append((new.report_id, old.report_id if old else None, saved,
+                                   json.dumps(history, ensure_ascii=False)))
         processor.versions = versions
         processor.source_hashes[new.alias] = sha
         for group in processor._groups():

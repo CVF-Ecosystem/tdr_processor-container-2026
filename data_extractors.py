@@ -444,6 +444,7 @@ class DataExtractor:
             data_start_row = hdr_r1 + config.QC_DATA_START_ROW_OFFSET_FROM_H1
 
         curr_r = data_start_row
+        unread_crane = False
         while curr_r <= self.worksheet.max_row:
             qc_no_val = self.worksheet.cell(curr_r, column_map["qc_no"]).value
             s_val_cell = (
@@ -465,6 +466,9 @@ class DataExtractor:
             if qc_no_str.startswith(("TOTAL", "OPEN/CLOSE", "OPEN / CLOSE", "QC NO", "*", "BREAK TIME", "STOP -")):
                 break
             if not qc_no_str or (pd.isna(start_value) and pd.isna(end_value)):
+                if qc_no_str and qc_no_str != "GS" and self._get_cell_value(
+                        curr_r, column_map, "total_conts_qc_reported", None, 0):
+                    unread_crane = True  # A crane with boxes and no clock is not a GS-only call.
                 curr_r += 1
                 continue
 
@@ -567,6 +571,8 @@ class DataExtractor:
                 )
                 break
 
+        if unread_crane:
+            self.qc_issue = "unread"
         logging.info(
             f"--- QC Productivity Extracted for {self.filename_str}. Count: {len(qc_data_list)} ---"
         )
