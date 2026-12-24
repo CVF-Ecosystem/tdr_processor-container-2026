@@ -143,7 +143,7 @@ def test_frozen_launch_uses_current_executable_and_inherited_extraction(work_dir
     dashboard.start()
     args, kwargs = launch.call_args
     assert args == ([sys.executable, "--dashboard-server"],)
-    assert kwargs["cwd"] == work_dir
+    assert kwargs["cwd"] == work_dir.resolve()  # A runner may give the short 8.3 name.
     assert kwargs["env"]["TDR_DASH_HOST"] == "127.0.0.1"
     assert kwargs["env"]["TDR_DASH_PORT"] == "8503"
     assert kwargs["env"]["TDR_AUTH_DISABLED"] == "true"

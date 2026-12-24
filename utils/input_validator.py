@@ -13,7 +13,7 @@ All validators return (bool, str) tuples: (is_valid, error_message)
 """
 
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Tuple
 
 
@@ -102,7 +102,8 @@ def validate_file_path(file_path: str, base_directory: Path = None) -> Tuple[boo
         return False, "Invalid file path format"
 
     # Check for absolute paths when base_directory is provided
-    if base_directory and path_obj.is_absolute():
+    # A Windows root or drive counts on every system the dashboards run on.
+    if base_directory and (path_obj.is_absolute() or PureWindowsPath(file_path).anchor):
         return False, "Absolute paths are not allowed"
 
     # If base_directory provided, verify resolved path is within it

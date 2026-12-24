@@ -37,6 +37,7 @@ def full(path, monkeypatch):
 def rewrite(path, old, new):
     with ZipFile(path) as source:
         parts = {name: source.read(name) for name in source.namelist()}
+    parts[SHEET] = parts[SHEET].replace(b'" />', b'"/>')  # Written without lxml.
     assert parts[SHEET].count(old) == 1
     parts[SHEET] = parts[SHEET].replace(old, new)
     with ZipFile(path, "w", ZIP_DEFLATED) as dest:
