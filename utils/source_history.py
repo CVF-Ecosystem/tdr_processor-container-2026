@@ -71,9 +71,10 @@ def _row(columns, values, *, wide=False, outdated=False):
 
 # What a user choosing between two reports of one voyage has to see, in reading order.
 _SHOWN = (
+    # Another berthing time may mean another call, so it comes first.
     ("vessel_summary", "Tàu", (), {
-        "Net Working (hrs)": "Giờ Net", "Gross Working (hrs)": "Giờ Gross", "Grand Total Conts": "Tổng container",
-        "Grand Total TEUs": "Tổng TEU", "Operator": "Hãng khai thác", "Berth": "Cầu bến", "ETB": "ETB", "ATB": "ATB",
+        "ATB": "ATB", "Net Working (hrs)": "Giờ Net", "Gross Working (hrs)": "Giờ Gross", "Grand Total Conts": "Tổng container",
+        "Grand Total TEUs": "Tổng TEU", "Operator": "Hãng khai thác", "Berth": "Cầu bến", "ETB": "ETB",
         "ETD": "ETD", "ATD": "ATD", "Gangway Secured": "Bắc xong cầu thang", "Commenced Discharge": "Bắt đầu dỡ",
         "Commenced Loading": "Bắt đầu xếp", "Completed Discharge": "Kết thúc dỡ", "Completed Loading": "Kết thúc xếp"}),
     ("qc_productivity", "Cẩu", ("QC No.",), {
@@ -132,7 +133,7 @@ def revision_differences(conn, alias, frames):
             for where, rows in (("Chỉ có ở bản đang dùng", old[key]), ("Chỉ có ở Excel mới", new[key])):
                 lines += [f"{name} · {where} · " + ", ".join(
                     f"{label} {_shown(value)}" for label, value in zip(labels.values(), row) if value) for row in rows]
-    return lines or ["Không thấy khác nhau ở giờ, container, cẩu và ngưng."]
+    return lines or ["Giờ, container, cẩu và ngưng của hai bản giống nhau. Xem lý do bên dưới."]
 
 
 def _index(columns, rows, names, wide, outdated):
@@ -176,7 +177,7 @@ def read_legacy_rows(root, names, outdated=()):
 
 def earlier_net(info):
     """Vessel net hours as releases without a formula version calculated them."""
-    stops = round(info.get("Break Dis (hrs)", 0.0) + info.get("Break Load (hrs)", 0.0), 2)
+    stops = round(info.get("Earlier Break (hrs)", 0.0), 2)
     return round(max(0, info.get("Gross Working (hrs)", 0.0) - stops), 2)
 
 

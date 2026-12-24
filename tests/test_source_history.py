@@ -309,15 +309,31 @@ def test_report_of_an_earlier_release_can_be_kept(old_store):
     assert not list_issues(root) and digest(root / DATABASE) == before
 
 
-def test_another_berthing_time_is_refused_without_inviting_a_choice(old_store):
+def test_berthing_time_corrected_in_excel_is_named_first_and_can_be_chosen(old_store):
     proc, path = old_store
+    root = proc.output_dir
     with closing(openpyxl.load_workbook(path)) as book:
         book.active["O5"] = START - timedelta(hours=1)
+        book.active["B30"], book.active["N30"] = "Grand Total", 150
         book.save(path)
-    before = digest(proc.output_dir / DATABASE)
-    reason = proc.process_tdr_files([path])["skipped_details"][0]["reason"]
-    assert "ATB trên Excel khác" in reason and HELD not in reason
-    assert digest(proc.output_dir / DATABASE) == before
+    before = digest(root / DATABASE)
+    assert "so sánh ATB" in proc.process_tdr_files([path])["skipped_details"][0]["reason"]
+    assert digest(root / DATABASE) == before
+    issue, = [i for i in list_issues(root) if i["id"].startswith("pending:")]
+    preview = compare_revision(root, issue["id"])
+    assert preview["figures"][0] == "Tàu · ATB · Đang dùng 01/01/2026 08:00 · Excel mới 01/01/2026 07:00"
+    save_changes(root, issue["id"], {}, replace_id=preview["report_id"])
+    assert pd.read_csv(root / "data_csv/vessel_summary.csv")["ATB"].tolist() == ["2026-01-01 07:00:00"]
+
+
+def test_equal_main_figures_point_to_the_reason(old_store):
+    proc, path = old_store
+    _, preview = held_revision(proc, path, E6=START + timedelta(hours=9))
+    assert preview["figures"] == ["Tàu · ATD · Đang dùng 01/01/2026 16:00 · Excel mới 01/01/2026 17:00"]
+    with closing(sqlite3.connect(proc.output_dir / DATABASE)) as conn:
+        from utils.source_history import revision_differences
+        assert revision_differences(conn, "missing.xlsx", {}) == [
+            "Giờ, container, cẩu và ngưng của hai bản giống nhau. Xem lý do bên dưới."]
 
 
 @pytest.fixture
@@ -344,8 +360,10 @@ def test_hour_filled_in_excel_reaches_a_store_written_by_2c67dd9(frozen, name, c
 
 def test_hour_filled_in_the_application_reaches_a_store_written_by_2c67dd9(frozen):
     root, folder = frozen
-    issue, preview = held_revision(ReportProcessor(output_dir=root), folder / "2 thieu To.xlsx")
-    save_changes(root, issue, {"D12": "01/01/2026 11:00"}, replace_id=preview["report_id"])
+    path = folder / "2 thieu To.xlsx"
+    assert ReportProcessor(output_dir=root).process_tdr_files([path])["processed_count"] == 1
+    issue, = [i["id"] for i in list_issues(root) if i["scope"] == "Giờ ngưng"]
+    save_changes(root, issue, {"D12": "01/01/2026 11:00"})
     assert sorted(net_hours(root)) == [0, 6, 6]
 
 
@@ -354,9 +372,15 @@ def test_opening_a_store_written_by_2c67dd9_changes_nothing(frozen):
     before = {p: digest(p) for p in root.rglob("*") if p.is_file()}
     assert outdated_count(root) == 3 and list_issues(root) == [] and correction_history(root) == []
     assert {p: digest(p) for p in before} == before
-    result = ReportProcessor(output_dir=root).process_tdr_files(sorted(folder.glob("*.xlsx")), confirm_review=lambda *_: True)
-    assert result["processed_count"] == 2 and result["outdated_count"] == 1
-    assert HELD in result["skipped_details"][0]["reason"]
+
+
+def test_unchanged_excel_is_recalculated_in_a_store_written_by_2c67dd9(frozen):
+    root, folder = frozen
+    result = ReportProcessor(output_dir=root).process_tdr_files(sorted(folder.glob("*.xlsx")))
+    assert result["processed_count"] == 3 and result["outdated_count"] == 0, result["skipped_details"]
+    stored = pd.read_csv(root / "data_csv/vessel_summary.csv").set_index("Filename")["Net Working (hrs)"]
+    assert stored["1 sach.xlsx"] == 6 and stored.isna().sum() == 2
+    assert {i["filename"] for i in list_issues(root)} == {"2 thieu To.xlsx", "3 thieu From.xlsx"}
 
 
 @pytest.mark.parametrize("name", ["csv", "sql", "excel"])

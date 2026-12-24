@@ -263,6 +263,7 @@ class DataExtractor:
             else 0.0
         )
         info["Break Dis (hrs)"], info["Break Load (hrs)"] = 0.0, 0.0
+        info["Earlier Break (hrs)"] = 0.0
         header, _ = find_label_row_col(
             self.worksheet, config.LABEL_BREAK_TIME_SUMMARY_VESSEL,
             specific_col_letter="B", max_search_rows=self.worksheet.max_row,
@@ -297,8 +298,10 @@ class DataExtractor:
                 else:
                     col = col_letter_to_index(letter)
                     begin, end = col - 2, col - 1
-                info[field] = elapsed_hours(
-                    self.worksheet.cell(total, col).value, self.worksheet.parent.epoch)
+                reported = self.worksheet.cell(total, col).value
+                info[field] = elapsed_hours(reported, self.worksheet.parent.epoch)
+                # Only to recognise a report stored by a release that kept the clock part.
+                info["Earlier Break (hrs)"] += parse_time_duration(reported)
                 # The remark can follow a spacer or a merged Hours cell.
                 # Never cross from discharge into the loading block.
                 boundary = next((c for label, c in layout if label == "from" and c > col),

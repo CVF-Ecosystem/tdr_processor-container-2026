@@ -947,8 +947,8 @@ class ReportProcessor:
                         reason = ("Báo cáo này đã có từ bản ứng dụng cũ, số liệu khác Excel vừa chọn. "
                                   "Đang giữ số cũ. Mở Cần kiểm tra để so sánh rồi chọn bản cần dùng.")
                     elif trip[:2] == current.trip[:2]:
-                        reason = ("Báo cáo này đã có từ bản ứng dụng cũ nhưng ATB trên Excel khác. Đang giữ số cũ. "
-                                  "Kiểm tra ATB trong Excel, sửa rồi nhập lại.")
+                        reason = ("Báo cáo này đã có từ bản ứng dụng cũ nhưng ATB khác Excel vừa chọn. "
+                                  "Đang giữ số cũ. Mở Cần kiểm tra để so sánh ATB rồi chọn bản cần dùng.")
                     else:
                         reason = (f"Tên tệp này đang dùng cho chuyến {current.vessel} · {current.number}. Chưa nhập. "
                                   "Nếu Excel đúng là chuyến khác, đổi tên tệp rồi nhập lại.")

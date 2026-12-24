@@ -386,8 +386,8 @@ def save_changes(root, issue_id, changes, *, replace_id=None):
         trip = voyage(summary)
         if not all(trip):
             raise ValueError("Cần đủ tên tàu, số chuyến và ATB.")
-        if replacing_input and (trip[:2] != pair or trip[2] != old.trip[2]):
-            raise ValueError("Excel mới có số chuyến hoặc ATB khác bản đang dùng. Cần đối chiếu trong Excel.")
+        if replacing_input and trip[:2] != pair:
+            raise ValueError("Excel mới có tên tàu hoặc số chuyến khác bản đang dùng. Cần đối chiếu trong Excel.")
         if row.get("conflict") and not replacing_input:
             raise ValueError("Cần đối chiếu và xác nhận chọn báo cáo mới trước khi lưu.")
         for pair in (previous_pair, trip[:2]):

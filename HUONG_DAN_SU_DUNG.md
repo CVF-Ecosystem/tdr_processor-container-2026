@@ -161,7 +161,7 @@ Trong bản chạy từ mã nguồn đã cập nhật, mở **Mở Web Dashboard
 - Bản mới có Tổng quan, Tàu, Năng suất QC, Ngưng làm hàng, Hàng hóa, Kế hoạch cầu bến và Hệ thống.
 - **Báo cáo vừa nhập** cho biết lần nhập gần nhất. **Chuyến cần kiểm tra** tách tệp chưa tính khỏi chuyến đã nhập nhưng còn cảnh báo.
 - Tổng giờ ngưng từng tàu lấy từ báo cáo. Phân tích nguyên nhân chỉ dùng các khoảng ngưng đọc được, nên hai số có thể khác nhau. Mở chuyến có cảnh báo để đối chiếu.
-- Kho cũ có thể chưa lưu chi tiết giờ ngưng. Với tệp chưa sửa trong ứng dụng, chọn đúng Excel gốc và nhập lại để tính lại và bổ sung. Báo cáo có số liệu gốc khác với kho sẽ không tự ghi đè. Mở **Cần kiểm tra**, chọn báo cáo đó rồi bấm **Đối chiếu bản Excel** để xem số đang dùng cạnh số của Excel mới, sau đó chọn **Dùng Excel mới** hoặc **Giữ bản đang dùng**. Giữ bản sửa nếu đã sửa trực tiếp trong ứng dụng. Không xóa kho để nhập lại.
+- Kho cũ có thể chưa lưu chi tiết giờ ngưng. Với tệp chưa sửa trong ứng dụng, chọn đúng Excel gốc và nhập lại để tính lại và bổ sung. Báo cáo có số liệu gốc khác với kho sẽ không tự ghi đè. Mở **Cần kiểm tra**, chọn báo cáo đó rồi bấm **Đối chiếu bản Excel** để xem số đang dùng cạnh số của Excel mới, sau đó chọn **Dùng Excel mới** hoặc **Giữ bản đang dùng**. Nếu ATB khác nhau, dòng ATB nằm đầu danh sách. Chỉ thay khi chắc là cùng một chuyến. Nếu Excel mới còn cảnh báo khác, chẳng hạn sai năm, sửa ô đó trước rồi mới thay được. Giữ bản sửa nếu đã sửa trực tiếp trong ứng dụng. Không xóa kho để nhập lại.
 
 ### Chạy dashboard thủ công cho kỹ thuật/dev
 
