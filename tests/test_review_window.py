@@ -185,7 +185,7 @@ def after_write(tmp_path, monkeypatch):
     backend = SimpleNamespace(
         edit_fields=Mock(return_value=[dict(key="A2", value="1", group="QC", label="A2", cell="A2")]),
         compare_revision=Mock(return_value=dict(filename="live.xlsx", vessel="Ship", voyage="01", modified="",
-                                                incoming_modified="", edited=[], report_id="v1")),
+                                                incoming_modified="", edited=[], figures=[], report_id="v1")),
         correction_history=Mock(return_value=[dict(row, id="v2", active=True, undoable=True, saved="")]),
     )
     boxes = []

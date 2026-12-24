@@ -15,6 +15,7 @@ import openpyxl
 
 from utils.output_store import DATABASE, check_history, digest, output_lock
 from utils.report_versions import EDIT_CONFLICT, Versions, _connect, _tables, gs_reports, saved_at, voyage
+from utils.source_history import revision_differences
 
 # Also needed when no report has yet been accepted. Never keep a second
 # workbook or a copy of the calculated reports in this file.
@@ -254,6 +255,7 @@ def _current_for(versions, pair):
 
 def compare_revision(root, issue_id):
     """Bind the decision to the displayed live revision and exact incoming bytes."""
+    from report_processor import ReportProcessor
     from utils.correction_cells import fields
 
     root = Path(root).resolve()
@@ -268,6 +270,11 @@ def compare_revision(root, issue_id):
             raise ValueError("Không xác định được một bản đang dùng. Kiểm tra số chuyến và ATB trong Excel.")
         with _workbook(path, sha, versions.waiting.get(sha, [])) as book:
             values = {f["key"]: f for f in fields(book.active)}
+            processor = ReportProcessor(input_dir=path.parent, output_dir=root)
+            figures = []
+            if processor._process_single_file(path, workbook=book):
+                with closing(_connect(root)) as conn:
+                    figures = revision_differences(conn, current.alias, processor._report_frames())
         edited = {cell: (edit.get("labels", {}).get(cell), value)
                   for edit in versions.trail(current.report_id) for cell, value in edit["after"].items()}
         differences = []
@@ -278,7 +285,7 @@ def compare_revision(root, issue_id):
                 after = field["value"] or "(trống)"
             name = f"{cell} · {label}" if label else cell
             differences.append(f"{name} · Đang dùng {before or '(trống)'} · Excel mới {after}")
-        return dict(report_id=current.report_id, filename=current.source_name, edited=differences,
+        return dict(report_id=current.report_id, filename=current.source_name, edited=differences, figures=figures,
                     vessel=current.vessel, voyage=current.number, atb=current.trip[2],
                     modified=current.modified, incoming_modified=saved_at(path) or "")
 

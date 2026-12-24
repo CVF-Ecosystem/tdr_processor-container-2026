@@ -69,6 +69,72 @@ def _row(columns, values, *, wide=False, outdated=False):
     ))
 
 
+# What a user choosing between two reports of one voyage has to see, in reading order.
+_SHOWN = (
+    ("vessel_summary", "Tàu", (), {
+        "Net Working (hrs)": "Giờ Net", "Gross Working (hrs)": "Giờ Gross", "Grand Total Conts": "Tổng container",
+        "Grand Total TEUs": "Tổng TEU", "Operator": "Hãng khai thác", "Berth": "Cầu bến", "ETB": "ETB", "ATB": "ATB",
+        "ETD": "ETD", "ATD": "ATD", "Gangway Secured": "Bắc xong cầu thang", "Commenced Discharge": "Bắt đầu dỡ",
+        "Commenced Loading": "Bắt đầu xếp", "Completed Discharge": "Kết thúc dỡ", "Completed Loading": "Kết thúc xếp"}),
+    ("qc_productivity", "Cẩu", ("QC No.",), {
+        "Start Time": "Bắt đầu", "End Time": "Kết thúc", "Gross working (hrs)": "Giờ Gross",
+        "Delay times (hrs)": "Giờ ngưng", "Discharge Conts": "Container dỡ", "Load Conts": "Container xếp",
+        "Shifting Conts": "Container đảo", "Total Conts": "Tổng container"}),
+    ("delay_details", "Ngưng", ("QC No.", "Stop Category", "From Time"), {
+        "To Time": "Đến", "Duration (hrs)": "Số giờ", "Error Code": "Mã lỗi", "Error Type": "Loại lỗi",
+        "Remark": "Ghi chú"}),
+    ("container_details_long", "Container", ("OperationType", "Port", "ContainerCategory", "ContainerSize"), {
+        "Quantity": "Số lượng"}),
+)
+
+
+def _shown(value):
+    if not value:
+        return "(trống)"
+    if re.fullmatch(r"-?\d+(?:\.\d+)?(?:[Ee][-+]?\d+)?", value):
+        return format(round(float(value), 2), ".15g").replace(".", ",")
+    if re.fullmatch(r"\d{2}:\d{2}:00", value):
+        return value[:5]
+    try:
+        return datetime.fromisoformat(value).strftime("%d/%m/%Y %H:%M") if re.match(r"\d{4}-\d{2}-", value) else value
+    except ValueError:
+        return value
+
+
+def revision_differences(conn, alias, frames):
+    """Name each figure of the stored report that the other Excel reads differently."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    incoming = {table: frames[book][0] for book, _, table in REPORTS if book in frames}
+    lines = []
+    for table, title, keys, labels in _SHOWN:
+        def facts(columns, rows):
+            rows = (dict(_row(columns, row)) for row in rows)
+            return Counter((tuple(row.get(key, "") for key in keys), tuple(
+                _hours(row.get(name, "")) if name.endswith("(hrs)") else row.get(name, "") for name in labels))
+                for row in rows)
+
+        before = Counter()
+        if table in tables:
+            stored = conn.execute(f'SELECT * FROM "{table}" WHERE Filename=?', (alias,))  # nosec B608 - fixed names
+            before = facts([c[0] for c in stored.description], [tuple(row) for row in stored])
+        frame = incoming.get(table)
+        after = facts(frame.columns, frame.itertuples(index=False, name=None)) if frame is not None else Counter()
+        old, new = defaultdict(list), defaultdict(list)
+        for side, rows in ((old, before - after), (new, after - before)):
+            for key, values in rows.elements():
+                side[key].append(values)
+        for key in dict.fromkeys([*old, *new]):
+            name = " · ".join([title, *(_shown(part) for part in key if part)])
+            if len(old[key]) == len(new[key]) == 1:
+                lines += [f"{name} · {label} · Đang dùng {_shown(was)} · Excel mới {_shown(now)}"
+                          for label, was, now in zip(labels.values(), old[key][0], new[key][0]) if was != now]
+                continue
+            for where, rows in (("Chỉ có ở bản đang dùng", old[key]), ("Chỉ có ở Excel mới", new[key])):
+                lines += [f"{name} · {where} · " + ", ".join(
+                    f"{label} {_shown(value)}" for label, value in zip(labels.values(), row) if value) for row in rows]
+    return lines or ["Không thấy khác nhau ở giờ, container, cẩu và ngưng."]
+
+
 def _index(columns, rows, names, wide, outdated):
     position = columns.index("Filename")
     result = defaultdict(Counter)

@@ -71,6 +71,11 @@ def _rows(conn, table):
     return [dict(row) for row in conn.execute(f'SELECT * FROM "{table}"')]  # nosec B608 - fixed table names
 
 
+def _unrecorded_id(row):
+    """Name a report stored before revisions had ids, the same way on every read until its row changes."""
+    return hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+
 def _connect(root):
     conn = sqlite3.connect((Path(root) / DATABASE).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
     conn.row_factory = sqlite3.Row
@@ -352,7 +357,7 @@ class Versions:
                         self.retired[ver.report_id] = ver
             for row in _rows(conn, "vessel_summary"):
                 alias = row["Filename"]
-                ver = records.get(alias) or Version(alias, uuid4().hex, alias, hashes.get(alias), None, ())
+                ver = records.get(alias) or Version(alias, _unrecorded_id(row), alias, hashes.get(alias), None, ())
                 ver.trip = voyage(row)
                 ver.confirmed = row.get("Review Confirmed") or ""
                 ver.vessel = str(row.get("Vessel Name") or "")

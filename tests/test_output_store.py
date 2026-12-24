@@ -102,8 +102,10 @@ def test_conflict_does_not_change_existing_reports(batch):
     assert snapshot(root) == before
     with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
         conn.execute("DROP TABLE _tdr_sources")
+    unsigned = snapshot(root)
     legacy = proc.process_tdr_files(files[:1])
-    assert "chưa có mã" in legacy["skipped_details"][0]["reason"]
+    assert legacy["skipped_details"][0]["reason"].startswith("Nội dung đã thay đổi. ")
+    assert snapshot(root) == unsigned
 
 
 def test_parallel_batch_one_publication(batch, monkeypatch):

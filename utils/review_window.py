@@ -241,6 +241,7 @@ class ReviewWindow(tk.Toplevel):
         self.comparison, self.history_view = comparison, history
         self.active_field = None
         self.changes.clear()
+        self.detail.configure(height=8 if comparison else 4)
         self.keep.pack_forget()
         self.history_btn.pack_forget()
         if issue:
@@ -331,9 +332,10 @@ class ReviewWindow(tk.Toplevel):
         if self.comparison:
             comparison = self.comparison
             self.note(f"Đang dùng {comparison['filename']} · {comparison['vessel']} · {comparison['voyage']}",
+                      *comparison["figures"], *comparison["edited"],
                       f"Excel đang dùng lưu lúc {comparison['modified'] or 'chưa rõ'}",
                       f"Excel mới lưu lúc {comparison['incoming_modified'] or 'chưa rõ'}",
-                      *comparison["edited"], self.issue["reason"])
+                      self.issue["reason"])
         elif self.history_view and row:
             self.note(row["reason"], row["effect"],
                       "Có thể lấy lại bản hợp lệ ngay trước lần sửa." if row["undoable"] else
@@ -430,7 +432,10 @@ class ReviewWindow(tk.Toplevel):
                  for r in self.fields if r["key"] in changes]
         title = "Dùng Excel mới thay bản đang dùng?" if self.comparison else "Cập nhật báo cáo"
         if self.comparison:
+            more = len(self.comparison["figures"]) - 8
             lines = [f"Thay bản đang dùng {self.comparison['filename']}. Bản trước sẽ nằm trong lịch sử.",
+                     *self.comparison["figures"][:8],
+                     *([f"Còn {more} chỗ khác nhau. Xem đủ ở khung phía trên."] if more > 0 else []),
                      *self.comparison["edited"], *lines]
         if not messagebox.askyesno(
             title, f"{self.issue['filename']}\n\n" + "\n".join(lines) +

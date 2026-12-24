@@ -4,6 +4,7 @@ import csv
 import os
 import shutil
 import sqlite3
+import zipfile
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,8 +16,14 @@ import pytest
 from core_processor import auto_process_input_folder
 from report_processor import ReportProcessor
 from tests.test_batch_accounting import workbook
+from utils.corrections import (
+    compare_revision, correction_history, keep_current, list_issues, save_changes, undo_correction,
+)
 from utils.output_store import DATABASE, REPORTS, SUMMARY, TARGETS, check_history, digest
 from utils.report_versions import outdated_count
+
+
+HELD = "Mở Cần kiểm tra để so sánh rồi chọn"
 
 
 @pytest.fixture
@@ -116,7 +123,8 @@ def test_legacy_difference_with_same_row_count_is_never_trusted(source, change, 
     before = digest(root / DATABASE)
     result = proc.process_tdr_files([path])
     assert not result.get("export_failed")
-    assert "chưa có mã" in result["skipped_details"][0]["reason"]
+    reason = result["skipped_details"][0]["reason"]
+    assert ("đổi tên tệp" if change in ("input", "sql") else HELD) in reason
     assert digest(root / DATABASE) == before
     assert check_history(root)[1] == {}
 
@@ -243,9 +251,112 @@ def test_store_of_an_earlier_release_refuses_changed_facts(old_store, cell, valu
     before = digest(proc.output_dir / DATABASE)
     result = proc.process_tdr_files([path], overwrite=overwrite, confirm_review=lambda *_: True)
     assert not result["processed_count"]
-    assert "chưa có mã" in result["skipped_details"][0]["reason"]
+    assert HELD in result["skipped_details"][0]["reason"]
     assert digest(proc.output_dir / DATABASE) == before
     assert check_history(proc.output_dir)[1] == {}
+
+
+def held_revision(proc, path, **cells):
+    """Import a changed Excel over a report stored by an earlier release."""
+    with closing(openpyxl.load_workbook(path)) as book:
+        for cell, value in cells.items():
+            book.active[cell] = value
+        book.save(path)
+    assert not proc.process_tdr_files([path])["processed_count"]
+    issue, = [i for i in list_issues(proc.output_dir) if i["id"].startswith("pending:")]
+    assert issue["conflict"] and HELD in issue["reason"]
+    return issue["id"], compare_revision(proc.output_dir, issue["id"])
+
+
+def net_hours(root):
+    return pd.read_csv(root / "data_csv/vessel_summary.csv")["Net Working (hrs)"].tolist()
+
+
+def test_changed_report_of_an_earlier_release_can_be_chosen_and_undone(old_store):
+    proc, path = old_store
+    root = proc.output_dir
+    issue, preview = held_revision(
+        proc, path, B30="Grand Total", N30=150, D12=START + timedelta(hours=4), E12=timedelta(hours=2), E15=timedelta(hours=2))
+    assert preview["figures"][:2] == ["Tàu · Giờ Net · Đang dùng 6 · Excel mới 5",
+                                      "Tàu · Tổng container · Đang dùng 0 · Excel mới 150"]
+    save_changes(root, issue, {}, replace_id=preview["report_id"])
+    assert net_hours(root) == [5] and outdated_count(root) == 0
+    assert check_history(root) == ({path.name}, {path.name: digest(path)})
+    assert not [i for i in list_issues(root) if i["id"].startswith("pending:")]
+    undo_correction(root, correction_history(root)[0]["id"])
+    assert net_hours(root) == [6] and check_history(root)[0] == {path.name}
+
+
+def test_choice_on_an_earlier_release_is_refused_after_its_figures_change(old_store):
+    proc, path = old_store
+    root = proc.output_dir
+    issue, preview = held_revision(proc, path, B30="Grand Total", N30=150, E15=timedelta(hours=2))
+    assert compare_revision(root, issue)["report_id"] == preview["report_id"]
+    with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
+        conn.execute('UPDATE vessel_summary SET "Net Working (hrs)" = 4')
+    with pytest.raises(ValueError, match="đã đổi"):
+        save_changes(root, issue, {}, replace_id=preview["report_id"])
+
+
+def test_report_of_an_earlier_release_can_be_kept(old_store):
+    proc, path = old_store
+    root = proc.output_dir
+    before = digest(root / DATABASE)
+    issue, preview = held_revision(proc, path, C44=START + timedelta(minutes=30))
+    assert preview["figures"] == ["Cẩu · GW01 · Bắt đầu · Đang dùng 08:00 · Excel mới 08:30"]
+    keep_current(root, issue, preview["report_id"])
+    assert not proc.process_tdr_files([path])["processed_count"]
+    assert not list_issues(root) and digest(root / DATABASE) == before
+
+
+def test_another_berthing_time_is_refused_without_inviting_a_choice(old_store):
+    proc, path = old_store
+    with closing(openpyxl.load_workbook(path)) as book:
+        book.active["O5"] = START - timedelta(hours=1)
+        book.save(path)
+    before = digest(proc.output_dir / DATABASE)
+    reason = proc.process_tdr_files([path])["skipped_details"][0]["reason"]
+    assert "ATB trên Excel khác" in reason and HELD not in reason
+    assert digest(proc.output_dir / DATABASE) == before
+
+
+@pytest.fixture
+def frozen(tmp_path):
+    """Made-up reports, and the store that release 2c67dd9 itself wrote from them."""
+    with zipfile.ZipFile(Path(__file__).parent / "fixtures" / "store_2c67dd9.zip") as archive:
+        archive.extractall(tmp_path)
+    return tmp_path / "outputs", tmp_path / "in"
+
+
+@pytest.mark.parametrize("name,cell,hour", [("2 thieu To.xlsx", "D12", 3), ("3 thieu From.xlsx", "C12", 2)])
+def test_hour_filled_in_excel_reaches_a_store_written_by_2c67dd9(frozen, name, cell, hour):
+    root, folder = frozen
+    proc = ReportProcessor(output_dir=root)
+    assert net_hours(root) == [6, 0, 0] and check_history(root)[1] == {}
+    issue, preview = held_revision(
+        proc, folder / name, **{cell: START + timedelta(hours=hour)}, E12=timedelta(hours=1), E15=timedelta(hours=1))
+    assert preview["figures"] == ["Tàu · Giờ Net · Đang dùng 0 · Excel mới 6"]
+    save_changes(root, issue, {}, replace_id=preview["report_id"])
+    stored = pd.read_csv(root / "data_csv/vessel_summary.csv").set_index("Filename")["Net Working (hrs)"]
+    assert stored[name] == stored["1 sach.xlsx"] == 6 and len(stored) == 3
+    assert not proc.process_tdr_files([folder / name])["processed_count"]
+
+
+def test_hour_filled_in_the_application_reaches_a_store_written_by_2c67dd9(frozen):
+    root, folder = frozen
+    issue, preview = held_revision(ReportProcessor(output_dir=root), folder / "2 thieu To.xlsx")
+    save_changes(root, issue, {"D12": "01/01/2026 11:00"}, replace_id=preview["report_id"])
+    assert sorted(net_hours(root)) == [0, 6, 6]
+
+
+def test_opening_a_store_written_by_2c67dd9_changes_nothing(frozen):
+    root, folder = frozen
+    before = {p: digest(p) for p in root.rglob("*") if p.is_file()}
+    assert outdated_count(root) == 3 and list_issues(root) == [] and correction_history(root) == []
+    assert {p: digest(p) for p in before} == before
+    result = ReportProcessor(output_dir=root).process_tdr_files(sorted(folder.glob("*.xlsx")), confirm_review=lambda *_: True)
+    assert result["processed_count"] == 2 and result["outdated_count"] == 1
+    assert HELD in result["skipped_details"][0]["reason"]
 
 
 @pytest.mark.parametrize("name", ["csv", "sql", "excel"])
@@ -266,7 +377,7 @@ def test_store_of_an_earlier_release_needs_all_three_copies(old_store, name):
             book.save(target)
     before = digest(root / DATABASE)
     result = proc.process_tdr_files([path], overwrite=True)
-    assert "chưa có mã" in result["skipped_details"][0]["reason"]
+    assert HELD in result["skipped_details"][0]["reason"]
     assert digest(root / DATABASE) == before
 
 
@@ -287,8 +398,6 @@ def test_resaved_namesake_in_the_same_batch_is_counted_once(old_store, overwrite
 
 
 def test_old_report_waiting_for_confirmation_stays_listed(old_store):
-    from utils.corrections import list_issues
-
     proc, path = old_store
     root = proc.output_dir
     result = proc.process_tdr_files([path])
@@ -310,7 +419,7 @@ def test_calculated_value_still_counts_under_the_current_formula(old_store):
     with closing(sqlite3.connect(root / DATABASE)) as conn, conn:
         conn.execute('UPDATE qc_productivity SET "Net working (hrs)" = 1')
     result = proc.process_tdr_files([path], overwrite=True)
-    assert "chưa có mã" in result["skipped_details"][0]["reason"]
+    assert HELD in result["skipped_details"][0]["reason"]
 
 
 def test_dashboard_recovers_on_first_read_after_interruption(source, monkeypatch):

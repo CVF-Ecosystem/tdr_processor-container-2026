@@ -941,9 +941,18 @@ class ReportProcessor:
                         continue
                     previous = name
                     same = verified = True
-                else:
-                    skip(path, "Hồ sơ cũ chưa có mã đối chiếu. Nội dung khác hoặc chưa đọc được.",
-                         retryable=worker.retryable_input)
+                elif success:
+                    trip = voyage(worker.all_vessel_dfs[0].iloc[0])
+                    if trip == current.trip:
+                        reason = ("Báo cáo này đã có từ bản ứng dụng cũ, số liệu khác Excel vừa chọn. "
+                                  "Đang giữ số cũ. Mở Cần kiểm tra để so sánh rồi chọn bản cần dùng.")
+                    elif trip[:2] == current.trip[:2]:
+                        reason = ("Báo cáo này đã có từ bản ứng dụng cũ nhưng ATB trên Excel khác. Đang giữ số cũ. "
+                                  "Kiểm tra ATB trong Excel, sửa rồi nhập lại.")
+                    else:
+                        reason = (f"Tên tệp này đang dùng cho chuyến {current.vessel} · {current.number}. Chưa nhập. "
+                                  "Nếu Excel đúng là chuyến khác, đổi tên tệp rồi nhập lại.")
+                    skip(path, reason, needs_review=True)
                     continue
             if not success or not worker.all_vessel_dfs:
                 reason = worker.last_processing_error or "Lỗi trong quá trình xử lý (xem tdr_processor.log)"
