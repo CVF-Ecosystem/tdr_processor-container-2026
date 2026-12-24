@@ -15,7 +15,7 @@ import pytest
 
 from report_processor import ReportProcessor
 from tests.test_corrections import data
-from utils.corrections import correction_history, edit_fields, list_issues, save_changes, undo_correction
+from utils.corrections import compare_revision, correction_history, edit_fields, list_issues, save_changes, undo_correction
 from utils.output_store import DATABASE, digest
 from utils.saved_edits import keep, load, location
 
@@ -114,6 +114,25 @@ def test_newer_excel_of_the_voyage_never_silently_replaces_a_saved_correction(co
         assert next(f["value"] for f in edit_fields(root, held["id"]) if f["cell"] == "J12").startswith("01/01/2026 11:00")
 
 
+def test_wrong_value_brought_back_is_replaced_from_excel(corrected):
+    path, root = corrected
+    shutil.rmtree(root)
+    add(root, path)
+    fixed = later_copy(path, path.name, J12=datetime(2026, 1, 1, 12), K12=timedelta(hours=2), K15=timedelta(hours=2))
+    assert not add(root, fixed)["processed_count"]
+    held, = [i for i in list_issues(root) if i.get("conflict")]
+    save_changes(root, held["id"], {}, replace_id=compare_revision(root, held["id"])["report_id"])
+    assert summary(root)["Net Working (hrs)"].tolist() == [5]
+
+
+def test_store_moved_without_the_kept_file_makes_it_again(corrected):
+    path, root = corrected
+    before = load(root)
+    location(root).unlink()
+    add(root, path)
+    assert load(root) == before
+
+
 def test_older_excel_of_the_voyage_is_archived_as_before(corrected):
     path, root = corrected
     older = later_copy(path, "older.xlsx", year=2020, G30="khác")
@@ -136,7 +155,10 @@ def test_damaged_or_locked_copy_never_blocks_the_import(corrected, monkeypatch):
     path, root = corrected
     location(root).write_text("{", encoding="utf8")
     shutil.rmtree(root)
-    assert add(root, path)["processed_count"] == 1
+    result = add(root, path)
+    assert result["processed_count"] == 1
+    assert location(root).name in result["review_error"] and result["review_error"] in result["message"]
+    assert not add(root, path)["review_error"]
     assert [p.read_text(encoding="utf8") for p in root.parent.glob("*.hong-*")] == ["{"]
 
     def locked(*paths):

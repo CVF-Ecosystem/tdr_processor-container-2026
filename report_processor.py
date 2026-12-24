@@ -797,7 +797,7 @@ class ReportProcessor:
 
         # Resolve verified originals before renamed copies. The source name alone
         # never authorizes deleting an earlier voyage.
-        saved_edits.keep(self.output_dir)
+        unread_edits = saved_edits.keep(self.output_dir)
         versions = self.versions = Versions(self.output_dir, hashes)
         self.backfilled = {}
         legacy = existing_filenames - hashes.keys()
@@ -1037,6 +1037,7 @@ class ReportProcessor:
                 report["needs_check"] = report["report_id"] in doubtful or needs_check(report, to_check or ())
             if None in doubtful:
                 review_error = review_error or "Chưa đọc được cảnh báo của kho. Hãy nhập lại để đối chiếu."
+            review_error = " ".join(filter(None, (unread_edits, review_error)))
             if review_error:
                 result_message += "\n" + review_error
             elif review_count:

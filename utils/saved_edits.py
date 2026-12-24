@@ -15,6 +15,8 @@ from pathlib import Path
 
 DATABASE = "tdr_master.db"
 LOG = logging.getLogger(__name__)
+UNREAD = ("Không đọc được tệp {name} giữ các ô đã sửa. Kho đang dùng không bị ảnh hưởng. "
+          "Nếu vừa nhập lại sau khi mất kho, kiểm tra lại các ô từng sửa.")
 
 
 def location(root):
@@ -66,7 +68,11 @@ def waiting(root):
 
 
 def keep(root):
-    """Follow the store for every source it knows. Keep what a deleted store can no longer tell."""
+    """Follow the store for every source it knows. Keep what a deleted store can no longer tell.
+
+    Returns what to tell the user when the kept corrections cannot be read.
+    """
+    notice = ""
     try:
         known, live = _state(root)
         path = location(root)
@@ -74,11 +80,15 @@ def keep(root):
             before = load(root)
         except (ValueError, AttributeError):
             # Damaged by hand or by the disk. Set it aside, never write over it.
+            notice = UNREAD.format(name=path.name)
             os.replace(path, path.with_name(path.name + f".hong-{time.time_ns()}"))
             before = {}
+        except OSError:
+            notice = UNREAD.format(name=path.name)
+            raise
         after = {**{sha: trail for sha, trail in before.items() if sha not in known}, **live}
         if after == before:
-            return
+            return notice
         temp = path.with_name(path.name + ".tmp")
         with temp.open("w", encoding="utf8") as stream:
             json.dump(after, stream, ensure_ascii=False, indent=1)
@@ -88,3 +98,4 @@ def keep(root):
     except (OSError, ValueError, sqlite3.Error):
         # The correction itself is already published. The next save tries again.
         LOG.warning("Chưa lưu thêm được bản sửa ngoài kho kết quả.", exc_info=True)
+    return notice

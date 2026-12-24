@@ -52,9 +52,9 @@ Khi một mốc ngưng thiếu giờ kết thúc, đối chiếu sổ làm hàng
 
 **Xem lại thay đổi** trong **Cần kiểm tra → Lịch sử sửa**. Chọn dòng để xem các ô đã sửa và thời điểm lưu. Chỉ dùng **Hoàn tác lần sửa** khi có bản hợp lệ trước đó. Giữ tệp Excel nguồn để có thể đối chiếu và tính lại khi cách tính thay đổi. Với ô công thức mà ứng dụng không tính lại an toàn, hãy sửa và lưu bằng Excel rồi nhập lại.
 
-**Khi chuyển máy hoặc cập nhật**, thoát hẳn ứng dụng và sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Chép nguyên bộ vào bản mới trước lần nhập đầu tiên. Nếu ứng dụng báo không thấy kho đã dùng, dừng nhập và kiểm tra thư mục đó. Không ghép lẻ tệp giữa hai kho. Chép kèm tệp `outputs.ban-sua.json` nằm cạnh thư mục `outputs`.
+**Khi chuyển máy hoặc cập nhật**, thoát hẳn ứng dụng và sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Chép nguyên bộ vào bản mới trước lần nhập đầu tiên. Nếu ứng dụng báo không thấy kho đã dùng, dừng nhập và kiểm tra thư mục đó. Không ghép lẻ tệp giữa hai kho. Chỉ cần chép `outputs`. Tệp `outputs.ban-sua.json` nằm bên cạnh sẽ được ứng dụng tự tạo lại ở lần nhập kế tiếp.
 
-**Nếu lỡ mất thư mục `outputs`**, chọn lại các tệp Excel gốc. Ứng dụng lấy lại các ô đã sửa từ tệp `outputs.ban-sua.json`, với điều kiện Excel gốc không đổi nội dung kể từ lần sửa. Nút **Hoàn tác lần sửa** không dùng được cho các lần sửa lấy lại theo cách này. Nếu chuyến có thêm một Excel khác mới hơn, ứng dụng để chuyến đó trong **Cần kiểm tra** cho bạn chọn. Không xóa hoặc sửa tay tệp `outputs.ban-sua.json`.
+**Nếu lỡ mất thư mục `outputs`**, chọn lại các tệp Excel gốc. Ứng dụng lấy lại các ô đã sửa từ tệp `outputs.ban-sua.json`, với điều kiện Excel gốc không đổi nội dung kể từ lần sửa. Nút **Hoàn tác lần sửa** không dùng được cho các lần sửa lấy lại theo cách này. Nếu giá trị lấy lại bị sai, sửa đúng ô đó trong Excel gốc, lưu và nhập lại, rồi vào **Cần kiểm tra** chọn **Dùng Excel mới**. Nếu chuyến có thêm một Excel khác mới hơn, ứng dụng để chuyến đó trong **Cần kiểm tra** cho bạn chọn. Không xóa hoặc sửa tay tệp `outputs.ban-sua.json`.
 
 Giờ ngưng của tàu và cẩu phải nằm trong khoảng từ lúc cập cầu đến lúc rời cầu. Khi chuyến qua đêm, nhập cả ngày cho từng mốc. Nếu một dòng chỉ có tổng giờ ngưng, ứng dụng giữ số giờ đó khi sửa dòng khác. Đối chiếu sổ làm hàng để bổ sung giờ bắt đầu và kết thúc.
 
