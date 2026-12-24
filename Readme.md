@@ -1,467 +1,144 @@
-# 🚢 TDR Processor
+# TDR Processor: báo cáo khai thác tàu
 
-<div align="center">
+Ứng dụng đọc các tệp Excel TDR và tự tính năng suất tàu, năng suất từng QC, giờ nằm cầu và giờ ngưng làm hàng. Dành cho nhân viên và người quản lý khai thác cảng.
 
-![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)
-![Version](https://img.shields.io/badge/Version-3.1.0-green.svg)
-![License](https://img.shields.io/badge/License-MIT-yellow.svg)
-![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)
-![CI](https://img.shields.io/badge/CI-GitHub%20Actions-orange.svg)
-![Docker](https://img.shields.io/badge/Docker-Ready-blue.svg)
+**[Bắt đầu ở đây](#bắt-đầu)**
 
-**Ứng dụng tự động xử lý, tổng hợp và trực quan hóa dữ liệu từ các file Báo cáo Khai thác Tàu (Terminal Departure Report - TDR)**
+![Trang Tổng quan trên dữ liệu mẫu: số chuyến tàu, sản lượng, năng suất trung bình, giờ nằm cầu, giờ ngưng làm hàng và danh sách tàu cập cầu gần đây](docs/images/tong-quan-du-lieu-mau.png)
 
-[Tính năng](#-tính-năng-nổi-bật) •
-[Cài đặt](#-cài-đặt) •
-[Sử dụng](#️-sử-dụng) •
-[API](#-rest-api) •
-[Docker](#-docker) •
-[Dashboard](#-dashboard) •
-[Tài liệu](#-tài-liệu)
+*Giao diện web mới, chạy trên dữ liệu mẫu tự tạo (tàu DEMO), không phải số thật. Nút trong ứng dụng hiện vẫn mở giao diện cũ: xem [cách mở giao diện mới](#mở-giao-diện-mới).*
 
-</div>
+## Bắt đầu
 
----
+Chọn đúng trường hợp của bạn.
 
-## ✨ Tính năng nổi bật
+### Đã được giao sẵn tệp `TDR_Processor.exe`
 
-| Tính năng | Mô tả |
-|-----------|-------|
-| 📊 **Tổng hợp tự động** | Tự động đọc và tổng hợp dữ liệu từ nhiều file TDR (`.xlsx`, `.xls`) |
-| 📈 **Phân tích KPI** | Tính toán các chỉ số hiệu suất: Portstay, Gross/Net Working Time, Moves/Hour |
-| ⏱️ **Thống kê Delay** | Phân loại và thống kê chi tiết thời gian dừng hoạt động |
-| 🖥️ **GUI thân thiện** | Giao diện đồ họa đơn giản, dễ sử dụng (Tkinter/ttkbootstrap) |
-| 🌐 **REST API** | FastAPI endpoints cho tích hợp với Power BI, Excel, hệ thống khác |
-| 🗄️ **SQLite Database** | Lưu trữ dữ liệu bền vững, query nhanh, không bị corrupt |
-| 🐳 **Docker Ready** | Containerized deployment với docker-compose |
-| 🔌 **Plugin System** | Hỗ trợ custom extractors cho các format TDR khác nhau |
-| 🔒 **Bảo mật** | Quản lý credentials an toàn qua System Keychain |
-| 🧪 **Tested** | Unit tests với pytest, CI/CD qua GitHub Actions |
+Ứng dụng dành cho máy Windows.
 
----
+1. Để `TDR_Processor.exe` trong một thư mục riêng, rồi bấm đúp để mở. Ứng dụng tự tạo các thư mục nó cần ở cạnh tệp này.
+2. Bấm **Chọn tệp** hoặc **Chọn thư mục**, chọn báo cáo TDR dạng `.xlsx`. Ứng dụng **nhập ngay**, không cần bấm thêm nút xử lý. Tệp `.xls` kiểu cũ phải lưu lại thành `.xlsx` trước.
+3. Đọc khung thông báo và làm theo [bảng bên dưới](#ứng-dụng-báo-gì-bạn-làm-gì).
+4. Xem kết quả bằng **Mở Excel kết quả** hoặc **Mở Web Dashboard**.
 
-## 🔁 Quy trình làm việc
+### Đang dùng bản cũ, chuyển sang bản mới
+
+1. Thoát hẳn ứng dụng. Nếu nó còn chạy ở góc phải màn hình, chọn **Thoát** tại đó.
+2. Sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Đây là kho số liệu của bạn.
+3. Nếu bản mới nằm ở thư mục khác, chép nguyên `outputs` sang cạnh bản mới **trước lần nhập đầu tiên**. Muốn giữ giờ hẹn nhập và cài đặt email thì chép thêm `app_settings.json`.
+4. Nếu ứng dụng báo có chuyến "tính theo cách cũ", chọn lại các tệp Excel gốc của những chuyến đó.
+
+Chi tiết và cách xử lý khi mất kho: [Hướng dẫn sử dụng, mục 2](HUONG_DAN_SU_DUNG.md#2-chạy-nhanh-cho-người-dùng-cuối).
+
+### Chưa có tệp `.exe`
+
+Kho mã này không kèm sẵn tệp `.exe`. Nhờ người làm kỹ thuật tạo theo phần [dành cho người phát triển](#dành-cho-người-phát-triển-và-agent) ở cuối trang.
+
+### Mở giao diện mới
+
+1. Bấm **Mở Web Dashboard**. Trình duyệt mở `http://127.0.0.1:8503/` (giao diện cũ, **cần có Internet** mới hiện được).
+2. Trên thanh địa chỉ, thêm `moi/` vào cuối thành `http://127.0.0.1:8503/moi/` rồi nhấn Enter.
+
+Giao diện mới không cần Internet. Nếu địa chỉ này không mở được, bản `.exe` của bạn có thể cũ hơn mã nguồn hiện tại.
+
+*Các bước trong phần Bắt đầu viết theo mã nguồn, chưa được làm thử trên bản `.exe` đang giao cho nhân viên.*
+
+## Một lần nhập diễn ra thế nào
 
 ```mermaid
-graph LR
-    A[📥 Thu thập dữ liệu] --> B[⚙️ Xử lý tự động]
-    B --> C[🗄️ SQLite Database]
-    C --> D[📊 Dashboard / API]
-    D --> E[📧 Chia sẻ]
+flowchart TD
+    A["Chọn tệp TDR,<br/>ứng dụng đọc và tính"] --> B{"Nhập<br/>được?"}
+    B -- "Được" --> D["Số liệu vào kho,<br/>xem trên Excel hoặc Web"]
+    B -- "Chưa" --> C["Cần kiểm tra:<br/>sửa rồi nhập lại"]
+    C --> A
 ```
 
-1. **Thu thập dữ liệu**: Đặt file TDR vào thư mục `data_input/`
-2. **Xử lý tự động**: Ứng dụng đọc, trích xuất, làm sạch và tổng hợp dữ liệu
-3. **Lưu trữ**: Kết quả được lưu vào SQLite database và CSV/Excel trong `outputs/`
-4. **Trực quan hóa**: Web Dashboard (Flask/React) hoặc REST API
-5. **Chia sẻ**: Xuất bản báo cáo hoặc kết nối Power BI
+Báo cáo nhập được nhưng còn số cần đối chiếu thì phần đã tính vẫn vào số liệu. Ứng dụng nhắc bạn mở **Cần kiểm tra** để xem phần còn lại.
 
----
+## Ứng dụng báo gì, bạn làm gì
 
-## 🚀 Cài đặt
+| Ứng dụng báo | Bạn làm gì |
+|---|---|
+| **Đã nhập …** | Xong. Xem kết quả. |
+| **Không có báo cáo mới** | Các tệp này đã nhập rồi và không đổi. |
+| **… chưa nhập được**, hoặc **có số liệu cần đối chiếu** | Bấm **Mở Cần kiểm tra**. |
+| **Đóng Excel để ghi tiếp** | Lưu và đóng tệp kết quả đang mở trong Excel. |
 
-### Yêu cầu hệ thống
+Trong **Cần kiểm tra**, chọn một dòng để xem cái gì đã tính được, cái gì còn thiếu.
 
-- Python 3.11 trở lên
-- Git (tùy chọn)
+| Tình huống | Cách xử lý |
+|---|---|
+| Excel gốc ghi sai | Sửa Excel gốc, lưu, đóng Excel rồi nhập lại đúng tệp đó. Giữ nguyên tên tệp. |
+| Đã đủ thông tin để sửa ngay | **Sửa trên ứng dụng**, nhập giá trị đúng, rồi **Lưu và tính lại**. |
+| Excel mới khác bản bạn đã sửa | Đối chiếu, rồi chọn **Giữ bản đang dùng** hoặc **Dùng Excel mới**. |
+| Cần giao người khác kiểm tra | **Xuất danh sách Excel**. |
+| Lỡ sửa sai | **Lịch sử sửa**, rồi **Hoàn tác lần sửa**. |
 
-### Cài đặt thông thường
+Đừng tự điền số 0 khi thiếu giờ. Đối chiếu sổ làm hàng trước khi điền.
+
+## Việc hay dùng
+
+| Bạn muốn | Làm thế nào |
+|---|---|
+| Ứng dụng tự nhận báo cáo | Bật **Tự nhận báo cáo mới**, bỏ tệp vào thư mục `data_input` |
+| Nhập theo giờ, gửi email | Mở **Cài đặt** |
+| Xem các lần nhập trước | Bấm **Xem tất cả** |
+| Xem bằng Power BI | Bấm **Mở Power BI** (máy cần có Power BI Desktop) |
+
+Số liệu được lưu trong thư mục `outputs` cạnh ứng dụng. Các ô bạn đã sửa trong ứng dụng nằm ở tệp `outputs.ban-sua.json` cạnh đó: không xóa, không sửa tay tệp này. Web Dashboard mở từ ứng dụng chỉ xem được trên chính máy đó.
+
+Hướng dẫn đầy đủ: [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md). Một số tên nút trong đó đã cũ.
+
+## Dành cho người phát triển và agent
+
+<details>
+<summary>Bản đồ mã, chạy từ mã nguồn, kiểm thử, đóng gói</summary>
+
+### Bước nào nằm ở đâu
+
+| Bước và quy tắc phải giữ | Tệp mã |
+|---|---|
+| **Cửa sổ ứng dụng:** màn hình chính không tự nhập, mọi lệnh đi qua `actions` | `main.py`<br>`desktop_ui/` |
+| **Đọc và tính:** đổi cách tính số đã lưu thì tăng `FORMULA_VERSION` trong `config.py` | `report_processor.py`<br>`data_extractors.py`<br>`data_transformers.py`<br>`utils/qc_times.py`<br>`utils/vessel_breaks.py` |
+| **Ghi kết quả:** ghi lần lượt, khôi phục được lần ghi dở | `utils/output_store.py` |
+| **Cần kiểm tra:** Excel gốc chỉ đọc | `utils/review_window.py`<br>`utils/corrections.py`<br>`utils/saved_edits.py` |
+| **Web Dashboard:** sửa `dashboard_web/` thì chạy lại bộ kiểm trang | `dashboard_api.py`<br>`dashboard_web/` (mới)<br>`dashboard.html` (cũ) |
+
+### Chạy từ mã nguồn
+
+Phiên bản ứng dụng 3.1.0. Cần Python 3.11 trở lên.
 
 ```bash
-# 1. Clone repository
-git clone https://github.com/CVF-Ecosystem/tdr_processor-container-2026.git
-cd tdr_processor-container-2026
-
-# 2. Tạo môi trường ảo (khuyến khích)
-python -m venv venv
-
-# Windows
-.\venv\Scripts\activate
-
-# macOS/Linux
-source venv/bin/activate
-
-# 3. Cài đặt dependencies
 pip install -r requirements.txt
-```
-
-### Cài đặt với Docker
-
-```bash
-# Chạy tất cả services
-docker-compose up -d
-
-# Chỉ chạy Dashboard
-docker-compose up dashboard
-
-# Chỉ chạy API
-docker-compose up api
-```
-
-### Cài đặt pre-commit hooks (cho developers)
-
-```bash
-pip install pre-commit
-pre-commit install
-```
-
----
-
-## 🏃‍♂️ Sử dụng
-
-### Chạy ứng dụng GUI
-
-```bash
 python main.py
 ```
 
-### Chạy Web Dashboard
-
-Lưu ý: Bạn cần cấu hình `TDR_API_TOKEN` hoặc đặt `TDR_AUTH_DISABLED=true` trong môi trường/file `.env` trước khi khởi chạy:
+Xem thử giao diện web mới với dữ liệu tự tạo, không đụng số thật, rồi mở `http://127.0.0.1:8099/moi/`:
 
 ```bash
-# Windows (PowerShell):
-$env:TDR_AUTH_DISABLED="true"; python dashboard_api.py
-
-# Linux / macOS / Git Bash:
-TDR_AUTH_DISABLED=true python dashboard_api.py
-# Mở http://localhost:8503
+python -B tests/web/may_chu.py 8099 lon
 ```
 
-### Chạy REST API
+- Chạy riêng Web Dashboard (cần mã truy cập): [Hướng dẫn sử dụng, mục 5](HUONG_DAN_SU_DUNG.md#5-web-dashboard).
+- REST API: đặt `TDR_API_TOKEN`, chạy `uvicorn api:app --host 127.0.0.1 --port 8000`, tài liệu ở `http://127.0.0.1:8000/docs`.
+- Docker: `docker-compose up -d` chạy Dashboard (cổng 8503) và API (cổng 8000), cần đặt `TDR_API_TOKEN`.
 
-Tương tự, cấu hình quyền truy cập trước khi chạy và bind về 127.0.0.1:
+### Kiểm thử và đóng gói
 
 ```bash
-# Windows (PowerShell):
-$env:TDR_AUTH_DISABLED="true"; uvicorn api:app --host 127.0.0.1 --port 8000 --reload
-
-# Linux / macOS / Git Bash:
-TDR_AUTH_DISABLED=true uvicorn api:app --host 127.0.0.1 --port 8000 --reload
-# Swagger UI: http://localhost:8000/docs
+pytest tests/
+python -B tests/web/chay.py
+python -m PyInstaller TDR_Processor.spec --clean --noconfirm
 ```
 
-### Xử lý từ CLI
+Lệnh cuối tạo `dist/TDR_Processor.exe`. Bộ kiểm trang chạy trên dữ liệu giả và cần Microsoft Edge, xem [tests/web/README.md](tests/web/README.md).
 
-```python
-from core_processor import auto_process_input_folder
+### Tài liệu khác
 
-# Xử lý tuần tự
-result = auto_process_input_folder()
+- [Kiến trúc](ARCHITECTURE.md), [bảo mật](SECURITY.md), [đóng góp](CONTRIBUTING.md)
+- [Lộ trình](ROADMAP.md), [ghi chú phiên bản 3.0](RELEASE_NOTES_v3.0.0.md)
+- [Plugin đọc định dạng khác](plugins/README.md): có bộ nạp, nhưng luồng nhập hiện chưa gọi tới
 
-# Xử lý song song (cho batch lớn)
-from core_processor import process_tdr_files_parallel
-result = process_tdr_files_parallel(files, max_workers=4)
-```
+</details>
 
-### Chạy từ file .exe (Người dùng cuối)
-
-1. Chạy file `TDR_Processor.exe`
-2. Nhấn nút **"📁 Select files"**
-3. Chọn một hoặc nhiều file TDR (`.xlsx`, `.xls`)
-4. Nhấn **"📂 Open Output folder"** để xem kết quả
-
----
-
-## 🌐 REST API
-
-API documentation tự động tại `http://localhost:8000/docs`
-
-### Endpoints chính
-
-| Method | Endpoint | Mô tả |
-|--------|----------|-------|
-| `GET` | `/health` | Health check + data summary |
-| `GET` | `/api/vessels` | Danh sách vessel với filters (`limit` mặc định 10,000; tối đa 100,000) |
-| `GET` | `/api/vessels/{filename}` | Chi tiết một vessel |
-| `GET` | `/api/qc-productivity` | QC productivity data |
-| `GET` | `/api/delays` | Delay events |
-| `GET` | `/api/delays/summary` | Tổng hợp delay theo loại |
-| `GET` | `/api/containers` | Container details |
-| `POST` | `/api/process` | Trigger processing |
-| `GET` | `/api/process/status` | Processing status |
-| `GET` | `/api/export/{table}` | Download CSV |
-| `GET` | `/api/analytics/kpi` | KPI summary |
-| `GET` | `/api/analytics/operators` | Operator performance |
-
-### Ví dụ
-
-```bash
-# Lấy danh sách tàu của EVERGREEN
-curl "http://localhost:8000/api/vessels?operator=EVERGREEN&limit=10"
-
-# Trigger processing
-curl -X POST "http://localhost:8000/api/process" \
-  -H "Content-Type: application/json" \
-  -d '{"overwrite": false, "check_duplicates": true}'
-
-# Download CSV
-curl "http://localhost:8000/api/export/vessel_summary" -o vessel_summary.csv
-```
-
----
-
-## 🐳 Docker
-
-```yaml
-# docker-compose.yml
-services:
-  dashboard:  # Flask/React - port 8503
-  api:        # FastAPI - port 8000
-```
-
-```bash
-# Khởi động
-docker-compose up -d
-
-# Xem logs
-docker-compose logs -f dashboard
-
-# Dừng
-docker-compose down
-```
-
-**Environment variables** (tạo file `.env`):
-```env
-TDR_LOG_LEVEL=INFO
-TDR_SMTP_SERVER=smtp.gmail.com
-TDR_SMTP_PORT=587
-TDR_SMTP_USER=your-email@gmail.com
-TDR_SMTP_PASSWORD=your-app-password
-TDR_EMAIL_ENABLED=false
-```
-
----
-
-## 📊 Dashboard
-
-### Web Dashboard (Flask / React)
-
-Mở Dashboard bằng cách khởi động máy chủ Flask API:
-
-```bash
-python dashboard_api.py
-```
-
-**8 Tabs phân tích:**
-
-| Tab | Nội dung |
-|-----|----------|
-| 📈 Tổng quan | KPI cards, biểu đồ theo tháng/quý |
-| ⚠️ Cảnh báo KPI | Danh sách tàu không đạt 45 moves/h |
-| ⚙️ Năng suất khai thác | QC crane productivity analysis |
-| 👨‍🔧 Năng suất vận hành | QC operator productivity |
-| ⏳ Phân tích Delay | Thống kê delay theo QC, loại lỗi |
-| 📦 Chi tiết Container | Bảng dữ liệu container |
-| 🔍 Chất lượng dữ liệu | Completeness score, missing values |
-| 📅 Timeline | Gantt chart hoạt động QC |
-
----
-
-## 🔌 Plugin System
-
-Tạo custom extractor cho các format TDR không chuẩn:
-
-```python
-# plugins/extractor_custom.py
-from utils.plugin_loader import BaseExtractor
-
-EXTRACTOR_NAME = "custom_format"
-SUPPORTED_PATTERNS = ["CUSTOM_*.xlsx"]
-
-class CustomExtractor(BaseExtractor):
-    def extract_vessel_info(self) -> dict: ...
-    def extract_qc_productivity(self) -> list: ...
-    def extract_delay_details(self, ref_date) -> list: ...
-    def extract_container_details(self) -> list: ...
-
-EXTRACTOR_CLASS = CustomExtractor
-```
-
-Xem [`plugins/README.md`](plugins/README.md) để biết thêm chi tiết.
-
----
-
-## 📁 Cấu trúc dự án
-
-```
-tdr_processor/
-├── main.py               # GUI chính (Tkinter/ttkbootstrap)
-├── dashboard_api.py      # Web Dashboard API (Flask Server)
-├── api.py                # REST API (FastAPI)
-├── dashboard.html        # Web Dashboard UI (React Client)
-├── core_processor.py     # Logic xử lý thuần (+ parallel)
-├── config.py             # Cấu hình với dataclasses
-├── data_extractors.py    # Trích xuất dữ liệu từ Excel
-├── data_transformers.py  # Business logic layer        ← NEW v3.1
-├── data_schema.py        # Schema + Pydantic models    ← UPDATED v3.1
-├── exceptions.py         # Custom exception hierarchy  ← NEW v3.1
-├── report_processor.py   # Điều phối quy trình xử lý
-├── requirements.txt      # Dependencies
-│
-├── utils/
-│   ├── database.py       # SQLite layer                ← NEW v3.1
-│   ├── plugin_loader.py  # Plugin system               ← NEW v3.1
-│   ├── credential_manager.py  # Secure credentials
-│   ├── excel_handler.py  # Đọc/ghi file Excel
-│   ├── excel_utils.py    # Tiện ích Excel
-│   ├── email_notifier.py # Email notifications
-│   ├── file_utils.py     # File utilities
-│   ├── input_validator.py # Input validation
-│   ├── logger_setup.py   # Logging setup
-│   ├── scheduler.py      # Task scheduler
-│   └── watcher.py        # File system watcher
-│
-├── scripts/              # Developer utility scripts   ← NEW v3.1
-│   └── dev/              # check_db.py, clean labels, final clean, etc.
-│
-├── plugins/              # Custom extractors           ← NEW v3.1
-│   └── README.md
-│
-├── .github/
-│   └── workflows/
-│       └── ci.yml        # CI/CD pipeline              ← NEW v3.1
-│
-├── Dockerfile            # Multi-stage Docker build    ← NEW v3.1
-├── docker-compose.yml    # Service orchestration       ← NEW v3.1
-├── .pre-commit-config.yaml  # Code quality hooks       ← NEW v3.1
-│
-├── tests/                # Unit tests
-│   ├── test_data_extractors.py  # 30+ new tests        ← NEW v3.1
-│   └── ...
-│
-├── data_input/           # Input files (TDR)
-└── outputs/              # Output files (CSV, Excel, SQLite)
-```
-
----
-
-## 🔒 Bảo mật
-
-TDR Processor v3.1 áp dụng các biện pháp bảo mật:
-
-- ✅ **Credential Protection**: Lưu credentials qua System Keychain (keyring)
-- ✅ **Input Validation**: Validate tất cả input từ người dùng
-- ✅ **Path Traversal Prevention**: Ngăn chặn directory traversal attacks
-- ✅ **File Type Validation**: Magic bytes check cho file Excel
-- ✅ **Email Injection Prevention**: CRLF injection protection
-- ✅ **No Hardcoded Secrets**: Tất cả credentials qua env vars
-
-**Cấu hình Email (An toàn):**
-
-```bash
-# Windows (Command Prompt)
-set TDR_SMTP_USER=your-email@gmail.com
-set TDR_SMTP_PASS=your-app-password
-python main.py
-
-# Linux/macOS
-export TDR_SMTP_USER="your-email@gmail.com"
-export TDR_SMTP_PASS="your-app-password"
-python main.py
-```
-
-> 📖 Chi tiết xem [SECURITY.md](SECURITY.md)
-
----
-
-## 🧪 Testing
-
-```bash
-# Chạy tất cả tests
-pytest tests/ -v
-
-# Chạy với coverage report
-pytest tests/ --cov=. --cov-report=html
-
-# Chạy tests cụ thể
-pytest tests/test_data_extractors.py -v
-pytest tests/test_excel_utils.py -v
-```
-
----
-
-## 📦 Đóng gói (Build .exe)
-
-```bash
-# Sử dụng spec file có sẵn
-pyinstaller TDR_Processor.spec
-
-# Hoặc build thủ công
-pyinstaller --onefile --windowed --name "TDR_Processor" main.py
-
-# Output nằm trong thư mục dist/
-```
-
-> **Lưu ý:** Tạo thêm các thư mục `data_input/`, `outputs/` cạnh file `.exe` trước khi chạy.
-
----
-
-## 📖 Tài liệu
-
-| Tài liệu | Mô tả |
-|----------|-------|
-| [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md) | Hướng dẫn sử dụng chi tiết (Tiếng Việt) |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Kiến trúc hệ thống |
-| [SECURITY.md](SECURITY.md) | Hướng dẫn bảo mật |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Hướng dẫn đóng góp |
-| [RELEASE_NOTES_v3.0.0.md](RELEASE_NOTES_v3.0.0.md) | Ghi chú phiên bản 3.0 |
-| [plugins/README.md](plugins/README.md) | Hướng dẫn tạo plugin |
-
----
-
-## 🗺️ Changelog
-
-### v3.1.0 (Latest)
-- ✨ **NEW**: REST API với FastAPI (`api.py`) — 12 endpoints
-- ✨ **NEW**: SQLite database layer (`utils/database.py`) — thay thế Excel master files
-- ✨ **NEW**: Custom exception hierarchy (`exceptions.py`) — 20+ exception types
-- ✨ **NEW**: Business logic layer (`data_transformers.py`) — tách khỏi Excel I/O
-- ✨ **NEW**: Plugin system (`utils/plugin_loader.py`) — custom extractors
-- ✨ **NEW**: Pydantic validation models trong `data_schema.py`
-- ✨ **NEW**: Parallel processing với `ThreadPoolExecutor`
-- ✨ **NEW**: Docker + docker-compose deployment
-- ✨ **NEW**: GitHub Actions CI/CD pipeline
-- ✨ **NEW**: pre-commit hooks (Ruff, detect-secrets, mypy)
-- 🐛 **FIX**: 15 bugs từ code review (debug prints, import trùng, race conditions, v.v.)
-- 🔧 **IMPROVE**: Cross-platform support (`os.startfile` → `subprocess.Popen`)
-- 🔧 **IMPROVE**: Unified port validation
-- 🔧 **IMPROVE**: Thread-safe `ReportProcessor` với `threading.Lock`
-
-### v3.0.0
-- Refactored config với dataclasses
-- Tách `core_processor.py` khỏi GUI
-- Thêm `data_schema.py`
-- Secure credential management
-
----
-
-## 🤝 Đóng góp
-
-Chúng tôi hoan nghênh mọi đóng góp! Xem [CONTRIBUTING.md](CONTRIBUTING.md) để biết thêm chi tiết.
-
-```bash
-# Fork repository
-# Tạo branch mới
-git checkout -b feature/your-feature
-
-# Commit changes
-git commit -m "feat: your feature description"
-
-# Push và tạo Pull Request
-git push origin feature/your-feature
-```
-
----
-
-## 📄 License
-
-MIT License — xem [LICENSE](LICENSE) để biết thêm chi tiết.
-
----
-
-<div align="center">
-
-Developed by **Tien-Tan Thuan Port** | Version 3.1.0
-
-</div>
+Giấy phép MIT, © Tien - Tan Thuan Port. Xem [LICENSE](LICENSE).
