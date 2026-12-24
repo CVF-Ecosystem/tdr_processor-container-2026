@@ -4,10 +4,13 @@ from typing import Optional
 from tkinter import filedialog, messagebox, scrolledtext
 import logging
 from pathlib import Path
+from dataclasses import replace
 import os
 from datetime import datetime
 import queue
 import threading
+import sqlite3
+import tempfile
 import json
 import time
 import shutil
@@ -44,9 +47,12 @@ try:
     from utils.logger_setup import setup_logging, log_error_details, log_session_end  # noqa: F401
     from report_processor import ReportProcessor, include_rejections
     from utils import output_store
+    from utils.desktop_state import DesktopState, Phase
+    from utils.report_versions import formula_notice, outdated_count
     from utils.file_utils import is_file_locked, setup_project_directories
-    from utils.watcher import Watcher, file_version
-    from utils.scheduler import TaskScheduler
+    from utils.dashboard_process import DashboardProcess, DashboardStartupError
+    from utils.watcher import Watcher, file_version, is_report_file
+    from utils.scheduler import TaskScheduler, normalize_time
     from utils.email_notifier import send_notification_email
     from utils.input_validator import (
         validate_email,
@@ -142,28 +148,28 @@ class TextHandler(logging.Handler):
 class App(ttkb.Window):  # type: ignore[misc]
     def __init__(self):
         super().__init__(themename="litera")
-        # S4-10: Load tkdnd Tcl extension thủ công vào interpreter hiện tại
-        self._dnd_active = False
-        if _TKDND_AVAILABLE:
-            try:
-                self.tk.call("package", "require", "tkdnd")
-                self.drop_target_register(DND_FILES)  # type: ignore[attr-defined]
-                self.dnd_bind("<<Drop>>", self._on_files_dropped)  # type: ignore[attr-defined]
-                self._dnd_active = True
-            except Exception as e:
-                logging.debug(f"[DnD] tkdnd Tcl extension không khả dụng: {e}")
+        self._manual_retry = None
+        self._retry_timer = None
+        self._watch_retry = {}
+        self._approval = None
+        self._date_queue = []
+        self.view = None
         self._tray_icon = None
-        self.title(f"📦 {config.APP_TITLE} v{config.APP_VERSION}")
-        self.geometry("800x600")
         self.protocol(
             "WM_DELETE_WINDOW", self.on_closing
         )  # Sửa lỗi: Gọi đến hàm on_closing đã được định nghĩa
 
         self.output_dir = Path.cwd()
+        self.desktop_state = DesktopState()
+        self._state_listener = None
+        self._mail_events = queue.Queue()
+        self._mail_version = 0
         self.log_queue: queue.Queue = queue.Queue()
         self.processor_thread: Optional[threading.Thread] = None
         self.watcher: Optional[Watcher] = None
         self._watch_in_flight = False
+        self.review_window = None
+        self.review_generation = 0
         self.scheduler: Optional[TaskScheduler] = None
         self.settings_window: Optional[tk.Toplevel] = None
 
@@ -174,19 +180,63 @@ class App(ttkb.Window):  # type: ignore[misc]
         self.load_settings()
         self.create_widgets()
         self.setup_logging()
-        try:
-            output_store.recover_pending(self.output_dir / "outputs")
-        except OSError as error:
-            logging.warning("[Khôi phục kết quả] %s", error)
-            self.status_label.config(
-                text="Chưa khôi phục được kết quả. Xem nhật ký.", bootstyle=WARNING
-            )
+        if self._check_store():
+            self._show_formula_notice()
+            self.after(150, self._load_review_count)
         self.after(100, self.process_log_queue)
         self.after(2000, self.check_watched_files)
         self.init_scheduler()
+        if self.view:
+            self.view.render(self.desktop_state)
+            if self.auto_mode_var.get():
+                self.toggle_auto_mode()
         self.after(500, self._start_system_tray)  # S4-3: System tray
 
+    def bind_desktop_state(self, listener):
+        """One renderer, called immediately and on subsequent changes on the Tk thread."""
+        self._state_listener = listener
+        if listener:
+            listener(self.desktop_state)
+
+    def _publish(self, state):
+        self.desktop_state = state
+        if self._state_listener:
+            self._state_listener(state)
+        else:
+            style = {Phase.IMPORTED: SUCCESS, Phase.READY: SUCCESS, Phase.IMPORTING: INFO,
+                     Phase.UNCHANGED: INFO}.get(state.phase, WARNING)
+            self.status_label.config(text=state.message, bootstyle=style)
+
+    def _check_store(self):
+        # This marker is only a warning that a previous store must exist. It
+        # never supplies a path or replaces the publisher's recovery protocol.
+        root = self.output_dir / "outputs"
+        marker = self.output_dir / ".tdr-has-history"
+        try:
+            output_store.recover_pending(root)
+            if (root / output_store.DATABASE).is_file():
+                if not marker.exists():
+                    marker.touch(exist_ok=False)
+                if self.desktop_state.phase == Phase.MISSING_STORE:
+                    self._publish(DesktopState(watching=self.desktop_state.watching))
+                return True
+            if not marker.exists():
+                if self.desktop_state.phase == Phase.READY:
+                    self._publish(replace(self.desktop_state, message=(
+                        "Chưa có dữ liệu. Nếu đang nâng cấp, hãy chép nguyên thư mục outputs của bản cũ trước khi nhập."
+                    )))
+                return True
+            message = ("Không thấy kho đã dùng. Tạm dừng nhập. Khôi phục nguyên thư mục outputs "
+                       "của bản cũ cạnh ứng dụng rồi thử lại.")
+        except OSError:
+            message = "Chưa kiểm tra được kho kết quả. Kiểm tra quyền ghi và đóng tệp đang mở rồi thử lại."
+        if self.desktop_state.phase != Phase.MISSING_STORE or self.desktop_state.message != message:
+            self._publish(replace(self.desktop_state, phase=Phase.MISSING_STORE, message=message))
+        return False
+
     def load_settings(self):
+        self.overwrite_var = tk.BooleanVar(value=False)
+        self.auto_mode_var = tk.BooleanVar(value=False)
         # Đặt giá trị mặc định trước
         self.schedule_time_var = tk.StringVar(value="08:00")
         self.schedule_enabled_var = tk.BooleanVar(value=False)
@@ -206,6 +256,7 @@ class App(ttkb.Window):  # type: ignore[misc]
                     # Older versions saved their working directory, not a user-selected
                     # destination. A copied settings file must never redirect this install.
 
+                    self.auto_mode_var.set(settings.get("watch_enabled") is True)
                     self.schedule_time_var.set(settings.get("schedule_time", "08:00"))
                     self.schedule_enabled_var.set(
                         settings.get("schedule_enabled", False)
@@ -224,6 +275,7 @@ class App(ttkb.Window):  # type: ignore[misc]
     def save_settings(self):
         # NOTE: SMTP credentials are NOT saved here - use credential_manager for secure storage
         settings = {
+            "watch_enabled": getattr(self, "auto_mode_var", None).get() if hasattr(self, "auto_mode_var") else False,
             "schedule_time": self.schedule_time_var.get(),
             "schedule_enabled": self.schedule_enabled_var.get(),
             "email_enabled": self.email_enabled_var.get(),
@@ -232,38 +284,73 @@ class App(ttkb.Window):  # type: ignore[misc]
             "smtp_port": self.smtp_port_var.get(),
             # smtp_user and smtp_pass are stored securely via credential_manager
         }
+        # Replace only a complete file. Do not persist a draft merely by closing the app.
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=SETTINGS_FILE.parent,
+                                         prefix=".tdr-settings-", delete=False) as stream:
+            tmp = Path(stream.name)
+            try:
+                json.dump(settings, stream, indent=4)
+                stream.flush()
+                os.fsync(stream.fileno())
+            except Exception:
+                stream.close()
+                tmp.unlink(missing_ok=True)
+                raise
         try:
-            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-                json.dump(settings, f, indent=4)
-        except Exception as e:
-            logging.error(f"Lỗi ghi file settings: {e}")
+            os.replace(tmp, SETTINGS_FILE)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _set_schedule(self, enabled, value):
+        if enabled:
+            self.scheduler.set_schedule(value)
+            self.scheduler.start()
+        else:
+            self.scheduler.stop()
+            self.scheduler.clear_schedule()
 
     def init_scheduler(self):
         self.scheduler = TaskScheduler(job_func=self.run_scheduled_task)
-        if self.schedule_enabled_var.get():
-            time_str = self.schedule_time_var.get()
-            self.scheduler.set_schedule(time_str)
-            self.scheduler.start()
+        try:
+            value = normalize_time(self.schedule_time_var.get())
+            self.schedule_time_var.set(value)
+            self._set_schedule(self.schedule_enabled_var.get(), value)
+        except Exception as exc:
+            self._set_schedule(False, None)
+            self.schedule_enabled_var.set(False)
+            self.schedule_time_var.set("08:00")
+            logging.warning("[Scheduler] Tắt lịch không hợp lệ: %s", exc)
+            self.after(0, lambda: messagebox.showwarning(
+                "Đã tắt lịch hẹn", "Không đọc được giờ hẹn đã lưu. Mở Cài đặt để đặt lại giờ và bật lịch.",
+                parent=self,
+            ))
 
     def run_scheduled_task(self):
-        logging.info("[Scheduler] Bắt đầu tác vụ đã lên lịch...")
-        self.status_label.config(text="⏰ Đang chạy tác vụ đã lên lịch...")
-        input_path = Path("data_input")
-        if not input_path.exists() or not any(input_path.iterdir()):
-            logging.info(
-                "[Scheduler] Thư mục 'data_input' trống. Không có gì để xử lý."
-            )
-            return
+        # schedule runs on a worker. Access Tk and queue the job only on the UI thread.
+        self.after(0, self._dispatch_schedule)
 
-        files_to_process = list(input_path.glob("*.xlsx")) + list(
-            input_path.glob("*.xls")
-        )
-        if files_to_process:
-            self.start_processing(input_files=files_to_process, from_scheduler=True)
+    def _dispatch_schedule(self):
+        if getattr(self, "_scheduled_retry", None):
+            return
+        if (self._manual_retry or (self.processor_thread and self.processor_thread.is_alive())
+                or self._watch_in_flight or (self.review_window and self.review_window.saving)):
+            def retry():
+                self._scheduled_retry = None
+                self._dispatch_schedule()
+            self._scheduled_retry = self.after(1000, retry)
+            return
+        try:
+            files = sorted(p for p in Path("data_input").iterdir() if is_report_file(p) and p.is_file())
+        except OSError:
+            self._publish(replace(self.desktop_state, phase=Phase.MISSING_FOLDER, folder_missing=True,
+                                  message="Không thấy thư mục data_input. Kiểm tra lại thư mục."))
+            return
+        if files:
+            self.desktop_state = replace(self.desktop_state, folder_missing=False)
+            self.start_processing(input_files=files, from_scheduler=True)
         else:
-            logging.info(
-                "[Scheduler] Không tìm thấy file Excel nào trong 'data_input'."
-            )
+            self._publish(replace(self.desktop_state.begin("schedule"), phase=Phase.UNCHANGED,
+                                  folder_missing=False, message="Không có báo cáo mới."))
 
     def setup_logging(self):
         setup_logging()
@@ -277,9 +364,17 @@ class App(ttkb.Window):  # type: ignore[misc]
         logging.info(f"Ứng dụng {config.APP_TITLE} đã khởi động.")
 
     def process_log_queue(self):
+        while not self._mail_events.empty():
+            version, ok = self._mail_events.get_nowait()
+            if version == self._mail_version and not ok:
+                note = "Không gửi được thư. Kiểm tra cài đặt email."
+                self._publish(replace(self.desktop_state, mail_notice=note,
+                                      message=self.desktop_state.message + " " + note))
         try:
             while True:
                 msg = self.log_queue.get_nowait()
+                if self._state_listener:
+                    continue
                 self.log_text_widget.config(state=tk.NORMAL)
                 self.log_text_widget.insert(tk.END, msg + "\n")
                 self.log_text_widget.see(tk.END)
@@ -290,167 +385,75 @@ class App(ttkb.Window):  # type: ignore[misc]
             self.after(100, self.process_log_queue)
 
     def create_widgets(self):
-        main_frame = ttkb.Frame(self, padding="10")
-        main_frame.pack(expand=True, fill=tk.BOTH)
-        main_frame.columnconfigure(0, weight=1)
-        main_frame.rowconfigure(3, weight=1)
+        from desktop_ui import mount
+        from desktop_ui.theme import apply_identity
+        from desktop_ui.history import History
 
-        status_progress_frame = ttkb.Frame(main_frame)
-        status_progress_frame.grid(row=0, column=0, sticky="ew", pady=(5, 10), padx=5)
-        status_progress_frame.columnconfigure(0, weight=1)
-
-        self.status_label = ttkb.Label(
-            status_progress_frame,
-            text="✅ Ready...",
-            font=("Segoe UI", 11, "bold"),
-            anchor="w",
+        apply_identity(self)
+        scale = self.winfo_fpixels("1i") / 96
+        self.geometry(f"{round(820 * scale)}x{round(600 * scale)}")
+        self.minsize(round(760 * scale), round(460 * scale))
+        self.history = History(self.output_dir / "outputs")
+        actions = dict(
+            start_processing=self.start_processing, open_review=self.open_review,
+            open_web_dashboard=self.open_web_dashboard, open_settings=self.open_settings_window,
+            toggle_watch=self._toggle_watch, set_overwrite=self.overwrite_var.set,
+            open_output_folder=self.open_output_folder, open_result_excel=self.open_result_excel,
+            open_powerbi=self.open_powerbi_report, cancel_retry=self.cancel_retry,
+            history=self.history.recent, open_history=lambda: self.history.show(self),
+            next_run=lambda: self.scheduler.next_run() if self.scheduler else None,
         )
-        self.status_label.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.view = mount(self, actions)
+        self.bind_desktop_state(self.view.render)
 
-        self.progress_bar = ttkb.Progressbar(
-            status_progress_frame,
-            orient="horizontal",
-            length=300,
-            mode="determinate",
-            bootstyle=SUCCESS,
-        )
-        self.progress_bar.grid(row=1, column=0, sticky="ew", pady=(5, 0), padx=(0, 5))
+    def open_result_excel(self):
+        root = self.output_dir / "outputs"
+        try:
+            output_store.recover_pending(root)
+            book = root / output_store.SUMMARY
+            if not book.is_file():
+                self._dashboard_notice("Chưa có Excel kết quả. Hãy nhập báo cáo trước.")
+                return
+            os.startfile(book)
+        except OSError:
+            self._dashboard_notice("Chưa mở được Excel. Kiểm tra thư mục kết quả và ứng dụng Excel.")
 
-        self.progress_label = ttkb.Label(
-            status_progress_frame, text="0%", font=("Segoe UI", 10), width=5, anchor="e"
-        )
-        self.progress_label.grid(row=1, column=1, sticky="e", pady=(5, 0))
+    def _toggle_watch(self, enabled):
+        self.auto_mode_var.set(enabled)
+        self.toggle_auto_mode()
+        try:
+            self.save_settings()
+        except OSError:
+            self._dashboard_notice("Không lưu được lựa chọn tự nhận cho lần mở sau.")
 
-        button_frame = ttkb.Frame(main_frame)
-        button_frame.grid(row=1, column=0, pady=(15, 15))
+    def cancel_retry(self):
+        if self._retry_timer:
+            self.after_cancel(self._retry_timer)
+            self._retry_timer = None
+        self._manual_retry = None
+        self._date_queue = []
+        if self.watcher and self._watch_retry:
+            self.watcher.finish_export_retry(self._watch_retry)
+            self._watch_retry = {}
+        self._publish(DesktopState(watching=self.desktop_state.watching,
+                                   review_total=self.desktop_state.review_total,
+                                   message="Đã bỏ lượt chờ. Kết quả cũ được giữ nguyên."))
 
-        self.process_button = ttkb.Button(
-            button_frame,
-            text="📁 Select files",
-            command=self.start_processing,
-            width=15,
-            bootstyle=PRIMARY,
-        )
-        self.process_button.pack(side=tk.LEFT, padx=5)
-
-        self.pbi_button = ttkb.Button(
-            button_frame,
-            text="📊 Open Power BI Report",
-            command=self.open_powerbi_report,
-            width=25,
-            bootstyle=SUCCESS,
-        )
-        self.pbi_button.pack(side=tk.LEFT, padx=5)
-
-        self.dashboard_button = ttkb.Button(
-            button_frame,
-            text="📈 Open Web Dashboard",
-            command=self.open_web_dashboard,
-            width=25,
-            bootstyle="info",
-        )
-        self.dashboard_button.pack(side=tk.LEFT, padx=5)
-
-        self.open_folder_button = ttkb.Button(
-            button_frame,
-            text="📂 Open Output folder",
-            command=self.open_output_folder,
-            width=25,
-            bootstyle=SECONDARY,
-        )
-        self.open_folder_button.pack(side=tk.LEFT, padx=5)
-
-        options_frame = ttkb.Frame(main_frame)
-        options_frame.grid(row=2, column=0, pady=5)
-
-        self.overwrite_var = tk.BooleanVar(value=False)
-        self.overwrite_check = ttkb.Checkbutton(
-            options_frame,
-            text="Process previously processed files",
-            variable=self.overwrite_var,
-            bootstyle="round-toggle",
-        )
-        self.overwrite_check.pack(side=tk.LEFT, padx=10)
-
-        self.auto_mode_var = tk.BooleanVar(value=False)
-        self.auto_mode_check = ttkb.Checkbutton(
-            options_frame,
-            text="Auto-process new files",
-            variable=self.auto_mode_var,
-            bootstyle="success-round-toggle",
-            command=self.toggle_auto_mode,
-        )
-        self.auto_mode_check.pack(side=tk.LEFT, padx=10)
-
-        self.settings_button = ttkb.Button(
-            options_frame,
-            text="⚙️ Settings",
-            command=self.open_settings_window,
-            width=15,
-            bootstyle=(DARK, OUTLINE),
-        )
-        self.settings_button.pack(side=tk.LEFT, padx=10)
-
-        self.toggle_log_button = ttkb.Button(
-            options_frame,
-            text="🔽 Show Log",
-            command=self.toggle_log_visibility,
-            width=15,
-            bootstyle=(INFO, OUTLINE),
-        )
-        self.toggle_log_button.pack(side=tk.LEFT, padx=10)
-
-        # S4-10: Drop zone — hiển thị hướng dẫn kéo thả (active khi tkdnd available)
-        drop_hint = (
-            "📂 Kéo & thả file .xlsx/.xls vào đây để xử lý" if self._dnd_active else ""
-        )
-        if drop_hint:
-            self.drop_zone_label = ttkb.Label(
-                main_frame,
-                text=drop_hint,
-                font=("Segoe UI", 9, "italic"),
-                foreground="#6c757d",
-                anchor="center",
-            )
-            self.drop_zone_label.grid(row=2, column=0, sticky="ew", pady=(0, 4), padx=5)
-            if self._dnd_active:
-                try:
-                    self.drop_zone_label.drop_target_register(DND_FILES)  # type: ignore[attr-defined]
-                    self.drop_zone_label.dnd_bind("<<Drop>>", self._on_files_dropped)  # type: ignore[attr-defined]
-                except Exception as e:
-                    logging.debug(f"[DnD] Không thể đăng ký drop zone: {e}")
-
-        self.log_frame = ttkb.LabelFrame(main_frame, text="📝 Activity Log")
-        self.log_frame.grid(row=3, column=0, sticky="nsew", pady=(0, 5), padx=5)
-        self.log_frame.columnconfigure(0, weight=1)
-        self.log_frame.rowconfigure(0, weight=1)
-
-        self.log_text_widget = scrolledtext.ScrolledText(
-            self.log_frame, wrap=tk.WORD, font=("Consolas", 9), height=10
-        )
-        self.log_text_widget.grid(row=0, column=0, sticky="nsew")
-        self.log_text_widget.config(state=tk.DISABLED)
-        self.log_frame.grid_remove()
-
-        footer_frame = ttkb.Frame(main_frame, bootstyle=LIGHT)  # type: ignore[call-arg]
-        footer_frame.grid(row=4, column=0, sticky="ew", pady=(10, 0), padx=5)
-        footer_frame.columnconfigure(0, weight=1)
-
-        current_year = datetime.now().year
-        footer_text = f"Developed by: Tien-Tan Thuan Port | Version {config.APP_VERSION} | © {current_year}"
-
-        developed_by_label = ttkb.Label(
-            footer_frame, text=footer_text, font=("Segoe UI", 8), anchor="e"
-        )
-        developed_by_label.grid(row=0, column=1, sticky="e", padx=10, pady=3)
-
-    def toggle_log_visibility(self):
-        if self.log_frame.winfo_viewable():
-            self.log_frame.grid_remove()
-            self.toggle_log_button.config(text="🔽 Show Log")
-        else:
-            self.log_frame.grid()
-            self.toggle_log_button.config(text="🔼 Hide Log")
+    def _retry_pending(self):
+        self._retry_timer = None
+        if not self._manual_retry:
+            return
+        files, versions, store, source = self._manual_retry
+        if (self.processor_thread and self.processor_thread.is_alive()) or (self.review_window and self.review_window.saving):
+            self._retry_timer = self.after(2000, self._retry_pending)
+            return
+        if (store != file_version(self.output_dir / "outputs" / output_store.DATABASE)
+                or versions != [file_version(f) for f in files]):
+            self._manual_retry = None
+            self._publish(replace(self.desktop_state, phase=Phase.ERROR, retrying=False,
+                                  message="Tệp hoặc kho đã thay đổi. Kiểm tra rồi chọn lại báo cáo."))
+            return
+        self.start_processing(files, from_scheduler=source == "schedule", retry=True)
 
     def toggle_auto_mode(self):
         if self.auto_mode_var.get():
@@ -458,19 +461,27 @@ class App(ttkb.Window):  # type: ignore[misc]
             if not self.watcher:
                 self.watcher = Watcher(input_path)
             self.watcher.start()
-            self.status_label.config(
-                text="👀 Auto-mode ON. Watching 'data_input' folder..."
-            )
+            self._publish(replace(self.desktop_state, watching=True,
+                                  message="Đang tự nhận báo cáo từ data_input."))
         else:
             if self.watcher:
                 self.watcher.stop()
-            self.status_label.config(text="✅ Ready (Auto-mode OFF).")
+            self._publish(replace(self.desktop_state, watching=False, folder_missing=False,
+                                  phase=Phase.READY, message="Đã tắt tự nhận."))
 
     def check_watched_files(self):
         try:
             busy = self.processor_thread and self.processor_thread.is_alive()
-            if self.watcher and not busy and not self._watch_in_flight:
+            review = getattr(self, "review_window", None)
+            if self.watcher and not getattr(self, "_manual_retry", None) and not busy and not self._watch_in_flight and not (review and review.saving):
                 batch = self.watcher.ready_files()
+                if (self.watcher.is_running and isinstance(getattr(self, "desktop_state", None), DesktopState)
+                        and self.watcher.folder_missing != self.desktop_state.folder_missing):
+                    missing = self.watcher.folder_missing
+                    self._publish(replace(self.desktop_state, folder_missing=missing,
+                                          phase=Phase.MISSING_FOLDER if missing else Phase.READY,
+                                          message="Không thấy thư mục, sẽ tự nhận lại khi có." if missing
+                                          else "Đã kết nối lại thư mục. Đang tự nhận báo cáo."))
                 if batch and self.start_processing(input_files=list(batch), watched_batch=batch):
                     self.watcher.mark_dispatched(batch)
         finally:
@@ -515,36 +526,14 @@ class App(ttkb.Window):  # type: ignore[misc]
                 "Lỗi", f"Không thể tạo hoặc mở file báo cáo Power BI.\nLỗi: {e}"
             )
 
-    def _kill_existing_process(self, port: int = 8503):
-        """Kill any process occupying the given port (Windows)."""
-        try:
-            result = subprocess.run(
-                ["netstat", "-ano"], capture_output=True, text=True, timeout=5
-            )
-            for line in result.stdout.splitlines():
-                if f":{port} " in line and "LISTENING" in line:
-                    pid = line.strip().split()[-1]
-                    subprocess.run(
-                        ["taskkill", "/F", "/PID", pid], capture_output=True, timeout=5
-                    )
-                    logging.info(
-                        f"[Dashboard] Đã kill process cũ trên cổng {port} (PID {pid})."
-                    )
-        except Exception as e:
-            logging.warning(f"[Dashboard] Không thể kill process cũ: {e}")
-
-    def _open_browser_after_delay(self, port: int = 8503):
-        """Open browser after a short delay using threading.Timer (non-blocking)."""
-        threading.Timer(3.0, webbrowser.open, args=[f"http://localhost:{port}/"]).start()
+    def _dashboard_notice(self, text):
+        if self._state_listener:
+            self._publish(replace(self.desktop_state, dashboard_notice=text))
+        else:
+            self.status_label.config(text=text)
 
     def open_web_dashboard(self):
-        app_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
-        dashboard_script = app_dir / "dashboard_api.py"
-        is_frozen = getattr(sys, "frozen", False)
-        if not is_frozen and not dashboard_script.exists():
-            messagebox.showerror(
-                "Lỗi", f"Không tìm thấy file dashboard: {dashboard_script}"
-            )
+        if getattr(self, "_dashboard_poll", None) is not None:
             return
 
         try:
@@ -557,166 +546,71 @@ class App(ttkb.Window):  # type: ignore[misc]
             )
             return
 
-        port = 8503
-        logging.info(f"[Dashboard] Đang khởi chạy Flask Dashboard trên cổng {port}...")
+        if getattr(self, "_dashboard", None) is None:
+            self._dashboard = DashboardProcess(self.output_dir)
+            self.bind("<Destroy>", self._stop_web_dashboard, add="+")
         try:
-            startupinfo = None
-            if os.name == "nt":
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            self._dashboard.start()
+        except (DashboardStartupError, OSError) as error:
+            self._dashboard_error(error)
+            return
+        self._dashboard_notice("Đang mở Web Dashboard…")
+        self._dashboard_poll = self.after(0, self._check_dashboard_ready)
 
-            self._kill_existing_process(port)
+    def _check_dashboard_ready(self):
+        self._dashboard_poll = None
+        try:
+            if not self._dashboard.ready():
+                self._dashboard_poll = self.after(150, self._check_dashboard_ready)
+                return
+        except DashboardStartupError as error:
+            self._dashboard_error(error)
+            return
 
-            if is_frozen:
-                command = [sys.executable, "--dashboard-server"]
-            else:
-                command = [sys.executable, str(dashboard_script)]
-            env = os.environ.copy()
-            env["TDR_DASH_PORT"] = str(port)
-            env["TDR_DASH_HOST"] = "127.0.0.1"
-            env["TDR_AUTH_DISABLED"] = "true"
-            env.pop("TDR_API_TOKEN", None)
-            env["TDR_WORKDIR"] = str(self.output_dir)
-            env["TDR_DB_PATH"] = str(self.output_dir / "outputs" / "tdr_master.db")
+        self._dashboard_notice("Web Dashboard đang chạy.")
+        threading.Thread(
+            target=webbrowser.open, args=(self._dashboard.url,), daemon=True
+        ).start()
 
-            subprocess.Popen(
-                command,
-                startupinfo=startupinfo,
-                cwd=str(Path.cwd()),
-                env=env,
-            )
-            self.status_label.config(
-                text="📈 Web Dashboard đang chạy trên trình duyệt..."
-            )
-            self._open_browser_after_delay(port)
+    def _dashboard_error(self, error):
+        self._dashboard.stop()
+        logging.warning("[Dashboard] %s", error)
+        self._dashboard_notice("Chưa mở được Web Dashboard.")
+        messagebox.showerror(
+            "Không mở được Web Dashboard",
+            f"{error}\n\nThử mở lại Web Dashboard.",
+        )
 
-        except Exception as e:
-            logging.error(f"Lỗi khi khởi chạy dashboard: {e}", exc_info=True)
-            messagebox.showerror("Lỗi", f"Không thể khởi chạy Web Dashboard.\nLỗi: {e}")
+    def _stop_web_dashboard(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        poll = getattr(self, "_dashboard_poll", None)
+        if poll is not None:
+            self.after_cancel(poll)
+            self._dashboard_poll = None
+        dashboard = getattr(self, "_dashboard", None)
+        if dashboard is not None:
+            dashboard.stop()
 
     def open_settings_window(self):
+        from desktop_ui.settings_view import FIELDS, open_settings
+
         if self.settings_window and self.settings_window.winfo_exists():
             self.settings_window.lift()
             return
+        values = {key: getattr(self, key + "_var") for key in FIELDS}
+        self._settings_snapshot = {key: var.get() for key, var in values.items()}
 
-        self.settings_window = ttkb.Toplevel(master=self, title="Settings")  # type: ignore[attr-defined]
-        self.settings_window.geometry("450x500")
+        def cancel():
+            for key, var in values.items():
+                var.set(self._settings_snapshot[key])
 
-        schedule_frame = ttkb.LabelFrame(self.settings_window, text="⏰ Daily Schedule")
-        schedule_frame.pack(pady=10, padx=10, fill="x")
-        ttkb.Checkbutton(
-            schedule_frame,
-            text="Enable daily schedule",
-            variable=self.schedule_enabled_var,
-            bootstyle="success-round-toggle",
-        ).pack(anchor="w")
-
-        time_entry_frame = ttkb.Frame(schedule_frame)
-        time_entry_frame.pack(pady=5, fill="x")
-        ttkb.Label(time_entry_frame, text="Run at (HH:MM):").pack(side="left", padx=5)
-        ttkb.Entry(
-            time_entry_frame, textvariable=self.schedule_time_var, width=10
-        ).pack(side="left")
-
-        email_frame = ttkb.LabelFrame(
-            self.settings_window, text="📧 Email Notification"
-        )
-        email_frame.pack(pady=10, padx=10, fill="x")
-        ttkb.Checkbutton(
-            email_frame,
-            text="Enable email notifications",
-            variable=self.email_enabled_var,
-            bootstyle="success-round-toggle",
-        ).pack(anchor="w")
-
-        grid_frame = ttkb.Frame(email_frame)
-        grid_frame.pack(fill="x", padx=5, pady=5)
-        grid_frame.columnconfigure(1, weight=1)
-
-        ttkb.Label(grid_frame, text="Recipient Email:").grid(
-            row=0, column=0, sticky="w", pady=2
-        )
-        ttkb.Entry(grid_frame, textvariable=self.recipient_email_var).grid(
-            row=0, column=1, sticky="ew", pady=2
-        )
-        ttkb.Label(grid_frame, text="SMTP Server:").grid(
-            row=1, column=0, sticky="w", pady=2
-        )
-        ttkb.Entry(grid_frame, textvariable=self.smtp_server_var).grid(
-            row=1, column=1, sticky="ew", pady=2
-        )
-        ttkb.Label(grid_frame, text="SMTP Port:").grid(
-            row=2, column=0, sticky="w", pady=2
-        )
-        ttkb.Entry(grid_frame, textvariable=self.smtp_port_var).grid(
-            row=2, column=1, sticky="ew", pady=2
-        )
-
-        # SMTP Credentials section with secure storage
-        cred_frame = ttkb.LabelFrame(
-            email_frame, text="🔐 SMTP Credentials (Secure Storage)"
-        )
-        cred_frame.pack(fill="x", padx=5, pady=5)
-        cred_frame.columnconfigure(1, weight=1)
-
-        # Show credential storage status
-        self.cred_status_var = tk.StringVar(
-            value=f"Status: {get_credential_storage_info()}"
-        )
-        ttkb.Label(
-            cred_frame, textvariable=self.cred_status_var, bootstyle="info"
-        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=2)
-
-        ttkb.Label(cred_frame, text="SMTP User:").grid(
-            row=1, column=0, sticky="w", pady=2
-        )
-        ttkb.Entry(cred_frame, textvariable=self.smtp_user_var).grid(
-            row=1, column=1, sticky="ew", pady=2
-        )
-        ttkb.Label(cred_frame, text="SMTP Password:").grid(
-            row=2, column=0, sticky="w", pady=2
-        )
-        ttkb.Entry(cred_frame, textvariable=self.smtp_pass_var, show="*").grid(
-            row=2, column=1, sticky="ew", pady=2
-        )
-
-        # Buttons for credential management
-        btn_frame = ttkb.Frame(cred_frame)
-        btn_frame.grid(row=3, column=0, columnspan=2, pady=5)
-        ttkb.Button(
-            btn_frame,
-            text="🔗 Test Connection",
-            command=self._test_smtp_connection,
-            bootstyle=INFO,
-        ).pack(side="left", padx=2)
-        ttkb.Button(
-            btn_frame,
-            text="💾 Save Credentials",
-            command=self._save_smtp_credentials,
-            bootstyle=SUCCESS,
-        ).pack(side="left", padx=2)
-        ttkb.Button(
-            btn_frame,
-            text="🗑️ Clear Credentials",
-            command=self._clear_smtp_credentials,
-            bootstyle=DANGER + OUTLINE,
-        ).pack(side="left", padx=2)
-
-        # Info label
-        ttkb.Label(
-            cred_frame,
-            text="⚠️ Credentials are stored securely (not in config files)",
-            bootstyle="warning",
-            font=("", 8),
-        ).grid(row=4, column=0, columnspan=2, sticky="w")
-
-        save_button = ttkb.Button(
-            self.settings_window,
-            text="Save and Apply Settings",
-            command=self.apply_settings,
-            bootstyle=SUCCESS,
-        )
-        save_button.pack(pady=20)
+        self.settings_box = open_settings(self, values, dict(
+            save=self.apply_settings, cancel=cancel, test_mail=self._test_smtp_connection,
+            clear_credentials=self._clear_smtp_credentials,
+        ), credentials_saved=self._credentials_configured)
+        self.settings_window = self.settings_box.window
+        self.settings_window.grab_set()
 
     def _test_smtp_connection(self):
         """Test SMTP connection with current credentials."""
@@ -750,45 +644,17 @@ class App(ttkb.Window):  # type: ignore[misc]
                 "Connection Failed", message, parent=self.settings_window or self
             )
 
-    def _save_smtp_credentials(self):
-        """Save SMTP credentials to secure storage."""
-        smtp_user = self.smtp_user_var.get().strip()
-        smtp_pass = self.smtp_pass_var.get()
-
-        if not smtp_user or not smtp_pass:
-            messagebox.showwarning(
-                "Warning",
-                "Please enter both SMTP User and Password",
-                parent=self.settings_window or self,
-            )
-            return
-
-        if save_smtp_credentials(smtp_user, smtp_pass):
-            self._credentials_configured = True
-            self.cred_status_var.set(f"Status: {get_credential_storage_info()}")
-            messagebox.showinfo(
-                "Success", "Credentials saved securely!", parent=self.settings_window or self
-            )
-        else:
-            messagebox.showerror(
-                "Error", "Failed to save credentials", parent=self.settings_window or self
-            )
-
     def _clear_smtp_credentials(self):
-        """Clear stored SMTP credentials."""
-        if messagebox.askyesno(
-            "Confirm",
-            "Are you sure you want to clear stored credentials?",
-            parent=self.settings_window or self,
-        ):
-            delete_smtp_credentials()
+        if messagebox.askyesno("Xóa tài khoản gửi thư", "Xóa tài khoản đã lưu trên máy này?",
+                               parent=self.settings_window, default=messagebox.NO):
+            if not delete_smtp_credentials():
+                self.settings_box.show_error("Chưa xóa được tài khoản.")
+                return
+            self._credentials_configured = False
             self.smtp_user_var.set("")
             self.smtp_pass_var.set("")
-            self._credentials_configured = False
-            self.cred_status_var.set("Status: Not Configured")
-            messagebox.showinfo(
-                "Success", "Credentials cleared", parent=self.settings_window or self
-            )
+            self._settings_snapshot.update(smtp_user="", smtp_pass="")
+            self.settings_box.show_error("Đã xóa tài khoản.")
 
     def apply_settings(self):
         try:
@@ -798,22 +664,26 @@ class App(ttkb.Window):  # type: ignore[misc]
             recipient_email = self.recipient_email_var.get().strip()
             smtp_port_str = self.smtp_port_var.get().strip()
 
-            if schedule_enabled:
-                time.strptime(schedule_time, "%H:%M")
+            try:
+                schedule_time = normalize_time(schedule_time)
+            except ValueError:
+                if schedule_enabled:
+                    raise
+                schedule_time = "08:00"
 
             if email_enabled:
                 # Use unified validator from input_validator module
                 try:
                     smtp_port_int = int(smtp_port_str)
                 except (ValueError, TypeError):
-                    raise ValueError("SMTP Port must be a number.")
+                    raise ValueError("Cổng SMTP phải là số.")
                 port_valid, port_error = validate_smtp_port(smtp_port_int)
                 if not port_valid:
-                    raise ValueError(f"Invalid SMTP Port: {port_error}")
+                    raise ValueError(f"Cổng SMTP không hợp lệ. {port_error}")
 
                 email_valid, email_error = validate_email(recipient_email)
                 if not email_valid:
-                    raise ValueError(f"Invalid recipient email: {email_error}")
+                    raise ValueError(f"Địa chỉ nhận thư không hợp lệ. {email_error}")
 
                 # Check for credentials in secure storage or session
                 creds = get_smtp_credentials()
@@ -822,42 +692,52 @@ class App(ttkb.Window):  # type: ignore[misc]
                 )
                 if not creds and not has_session_creds:
                     raise ValueError(
-                        "SMTP credentials not configured. Please save credentials first."
+                        "Hãy nhập tài khoản và mật khẩu gửi thư."
                     )
 
+            password = self.smtp_pass_var.get()
+            user = self.smtp_user_var.get().strip()
+            if bool(user) != bool(password):
+                raise ValueError("Điền đủ tài khoản và mật khẩu gửi thư.")
         except ValueError as e:
-            messagebox.showerror(
-                "Validation Error", str(e), parent=self.settings_window or self
-            )
+            self.settings_box.show_error(str(e))
             return
 
-        self.save_settings()
-
-        if self.schedule_enabled_var.get():
-            time_str = self.schedule_time_var.get()
-            if self.scheduler is not None:
-                self.scheduler.set_schedule(time_str)
-                if not self.scheduler.is_running():
-                    self.scheduler.start()
-            logging.info(
-                f"[Scheduler] Đã áp dụng lịch chạy hàng ngày vào lúc {time_str}."
-            )
+        previous = self.scheduler.scheduled_time
+        try:
+            self._set_schedule(schedule_enabled, schedule_time)
+            self.schedule_time_var.set(schedule_time)
+            if password:
+                if not save_smtp_credentials(user, password):
+                    raise ValueError("Không lưu được tài khoản gửi thư.")
+                self._credentials_configured = True
+                self.smtp_pass_var.set("")
+                self.smtp_user_var.set("")
+            self.save_settings()
+        except Exception as exc:
+            self._set_schedule(previous is not None, previous)
+            logging.warning("[Settings] Không lưu được cài đặt: %s", exc)
+            self.settings_box.show_error(str(exc) if isinstance(exc, ValueError) else
+                                         "Chưa ghi được cài đặt. Lịch cũ được giữ nguyên.")
+            return
+        if getattr(self, "_scheduled_retry", None) and (not schedule_enabled or previous != schedule_time):
+            self.after_cancel(self._scheduled_retry)
+            self._scheduled_retry = None
+        if self._state_listener:
+            self._publish(replace(self.desktop_state, settings_notice="Đã lưu cài đặt."))
         else:
-            if self.scheduler is not None:
-                if self.scheduler.is_running():
-                    self.scheduler.stop()
-                self.scheduler.clear_schedule()
-            logging.info("[Scheduler] Lịch chạy hàng ngày đã được tắt.")
-
-        messagebox.showinfo(
-            "Saved",
-            "Settings have been saved and applied.",
-            parent=self.settings_window or self,
-        )
+            self.status_label.config(text="Đã lưu cài đặt.", bootstyle=SUCCESS)
         if self.settings_window is not None:
-            self.settings_window.destroy()
+            self.settings_box.close()
 
-    def start_processing(self, input_files=None, from_scheduler=False, *, watched_batch=None):
+    def start_processing(self, input_files=None, from_scheduler=False, *, watched_batch=None, retry=False, approval=None):
+        review = getattr(self, "review_window", None)
+        if review and review.saving:
+            if from_scheduler:
+                self.after(2000, lambda: self.start_processing(input_files, from_scheduler=True))
+            elif watched_batch is None:
+                messagebox.showinfo("Đang lưu", "Đợi lưu xong rồi nhập báo cáo.", parent=self)
+            return
         if self.processor_thread and self.processor_thread.is_alive():
             messagebox.showwarning(
                 "Processing", "Another process is already running. Please wait."
@@ -883,12 +763,29 @@ class App(ttkb.Window):  # type: ignore[misc]
             logging.warning("No files selected or found to process.")
             return
 
+        if isinstance(getattr(self, "desktop_state", None), DesktopState):
+            if not self._check_store():
+                return
+            if self._manual_retry and not retry:
+                self._dashboard_notice("Hãy đóng Excel hoặc bỏ lượt đang chờ trước khi nhập tiếp.")
+                return
+            self.view.clear_ask()
+            if not retry:
+                self._approval = approval
+                if not approval:
+                    self._date_queue = []
+            self._pending_batch = (files_to_process, [file_version(f) for f in files_to_process],
+                                   file_version(self.output_dir / "outputs" / output_store.DATABASE),
+                                   "schedule" if from_scheduler else "manual")
+            self._mail_version += 1
+            source = "watch" if watched_batch is not None else "schedule" if from_scheduler else "manual"
+            self._publish(self.desktop_state.begin(source))
         self.set_gui_state(processing=True)
-        overwrite = self.overwrite_var.get() if watched_batch is None else False
+        overwrite = self.overwrite_var.get() if watched_batch is None and not retry and not from_scheduler else False
         self.processor_thread = threading.Thread(
             target=self.processing_worker,
             args=(files_to_process, self.output_dir, overwrite),
-            kwargs={"watched_batch": watched_batch} if watched_batch is not None else {},
+            kwargs={"watched_batch": watched_batch} if watched_batch is not None else {"interactive": not from_scheduler},
             daemon=True,
         )
         self.processor_thread.start()
@@ -896,7 +793,19 @@ class App(ttkb.Window):  # type: ignore[misc]
             self._watch_in_flight = True
         return True
 
-    def processing_worker(self, file_paths, output_dir, overwrite, *, watched_batch=None):
+    def _ask_dates(self, pending):
+        if not pending or self.view._after_import:
+            return
+        path, sha, reason = pending[0]
+        def accept():
+            self._date_queue = pending[1:]
+            self.start_processing([path], approval=(path, sha))
+        self.view.ask(f"{path.name} · {reason}", [
+            ("Mở Cần kiểm tra", self.open_review, "main"),
+            ("Xác nhận và nhập", accept, "plain"),
+        ])
+
+    def processing_worker(self, file_paths, output_dir, overwrite, *, watched_batch=None, interactive=False):
         start_total_time = time.perf_counter()
         deferred = set()
 
@@ -914,18 +823,25 @@ class App(ttkb.Window):  # type: ignore[misc]
                             for path in valid_files
                             if path not in deferred
                         }
+                        self._watch_retry = retry_batch
                         if self.watcher.retry_export(retry_batch):
                             logging.warning(
                                 "[Watch] Lưu kết quả tạm thời thất bại. Sẽ tự thử lại. %s",
                                 result.get("message", ""),
                             )
                         self.set_gui_state(processing=False)
+                        if isinstance(getattr(self, "desktop_state", None), DesktopState):
+                            self._publish(self.desktop_state.finish(result, retrying=True))
                         return
                     self.watcher.finish_export_retry(watched_batch)
+                    self._watch_retry = {}
                     if watch_failed or (result and result.get("export_failed")):
                         self.watcher.retry_on_restart(watched_batch)
                 if result is None:
                     self.set_gui_state(processing=False)
+                    if isinstance(getattr(self, "desktop_state", None), DesktopState):
+                        self._publish(replace(self.desktop_state, phase=Phase.READY,
+                                              message="Đang chờ tệp sẵn sàng."))
                 else:
                     self.on_processing_complete(result)
             finally:
@@ -934,9 +850,7 @@ class App(ttkb.Window):  # type: ignore[misc]
 
         try:
             valid_files = []
-            locked_files_log = []
-            invalid_files_log = []
-            rejected = []
+            rejected_inputs = {}
 
             for path in file_paths:
                 if watched_batch is not None and (
@@ -944,54 +858,34 @@ class App(ttkb.Window):  # type: ignore[misc]
                 ):
                     deferred.add(path)
                     continue
-                self.update_status(f"Validating file: {path.name}")
-
-                # SECURITY: Validate file path to prevent traversal attacks
-                is_valid, error = validate_file_path(str(path))
-                if not is_valid:
-                    logging.error(f"File path validation failed: {error}")
-                    invalid_files_log.append(f"{path.name}: {error}")
-                    rejected.append({"filename": path.name, "reason": error})
+                if path.name.startswith("~$"):
                     continue
-
-                # SECURITY: Validate Excel file type and size
+                self.update_status(f"Kiểm tra {path.name}")
                 try:
-                    is_valid, error = validate_excel_file(str(path), max_size_mb=100)
+                    valid, reason = validate_file_path(str(path))
+                    if valid:
+                        valid, reason = validate_excel_file(str(path), max_size_mb=100)
                 except (FileNotFoundError, PermissionError):
-                    if watched_batch is None:
-                        raise
-                    deferred.add(path)
-                    continue
-                if watched_batch is not None and (
-                    file_version(path) != watched_batch[path] or is_file_locked(path)
-                ):
-                    deferred.add(path)
-                    continue
-                if not is_valid:
-                    logging.error(f"File validation failed: {error}")
-                    invalid_files_log.append(f"{path.name}: {error}")
-                    rejected.append({"filename": path.name, "reason": error})
-                    continue
-
-                if watched_batch is None and is_file_locked(path):
-                    locked_files_log.append(path.name)
-                    rejected.append({"filename": path.name, "reason": "File locked"})
-                else:
+                    if watched_batch is not None:
+                        deferred.add(path)
+                        continue
+                    valid, reason = False, "Không đọc được tệp. Kiểm tra vị trí và đóng Excel."
+                if watched_batch is not None:
+                    if file_version(path) != watched_batch[path] or is_file_locked(path):
+                        deferred.add(path)
+                        continue
+                    if self.watcher.incomplete(path, watched_batch[path]):
+                        valid, reason = False, "Tệp chưa chép xong hoặc bị hỏng. Kiểm tra lại Excel."
+                elif valid and is_file_locked(path):
+                    valid, reason = False, "Tệp đang mở. Đóng Excel rồi chọn lại tệp."
+                if valid:
                     valid_files.append(path)
+                else:
+                    rejected_inputs[path] = reason
 
-            # Serialize dialogs on the Tk thread. A nested completion modal
-            # can otherwise hide the invalid-file warning for an empty batch.
+            rejected = [dict(filename=p.name, reason=reason) for p, reason in rejected_inputs.items()]
+
             def finish(result):
-                if invalid_files_log:
-                    messagebox.showwarning(
-                        "Invalid Files",
-                        "The following files were skipped:\n\n" + "\n".join(invalid_files_log),
-                    )
-                if locked_files_log:
-                    messagebox.showwarning(
-                        "File Locked",
-                        "Files in use were skipped:\n\n" + "\n".join(locked_files_log),
-                    )
                 complete(include_rejections(result, rejected))
 
             if not valid_files and watched_batch is not None and not rejected:
@@ -999,7 +893,14 @@ class App(ttkb.Window):  # type: ignore[misc]
                 return
 
             if not valid_files:
-                self.after(0, finish, {"message": "No valid files to process.", "processed_count": 0})
+                from utils.corrections import remember_import
+
+                root = (Path(output_dir) / "outputs").resolve()
+                root.mkdir(parents=True, exist_ok=True)
+                with output_store.output_lock(root):
+                    count, error = remember_import(root, {}, rejected_inputs, {}, skipped=len(rejected))
+                self.after(0, finish, {"message": "Chưa nhập được tệp nào.", "processed_count": 0,
+                                      "review_count": count, "review_error": error})
                 return
 
             processor = ReportProcessor(output_dir=Path(output_dir) / "outputs")
@@ -1008,6 +909,8 @@ class App(ttkb.Window):  # type: ignore[misc]
                 update_status_callback=self.update_status,
                 update_progress_callback=self.update_progress,
                 overwrite=overwrite,
+                **({"rejected_inputs": rejected_inputs} if rejected_inputs else {}),
+                **({"approval": self._approval} if interactive and self._approval else {}),
             )
 
             end_total_time = time.perf_counter()
@@ -1037,104 +940,120 @@ class App(ttkb.Window):  # type: ignore[misc]
             log_error_details("PROCESSING_ERROR", str(e), error_context)
             logging.error(f"Critical error in processing thread: {e}", exc_info=True)
             self.after(
-                0, complete, {"message": f"Critical error: {e}"}, True
+                0, complete, {"fatal": True, "message": "Lỗi nhập báo cáo. Xem nhật ký và thử lại."}, True
             )
+
+    def open_review(self):
+        from utils.review_window import ReviewWindow
+
+        if self.review_window is None:
+            self.review_window = ReviewWindow(self, self.output_dir / "outputs")
+        else:
+            self.review_window.deiconify()
+            self.review_window.lift()
+
+    def show_review_count(self, count):
+        self.review_generation += 1
+        self.desktop_state = replace(self.desktop_state, review_total=count)
+        if self._state_listener:
+            self._state_listener(self.desktop_state)
+            return
+        caption = f"Cần kiểm tra ({count})" if count else "Cần kiểm tra"
+        self.review_button.configure(text=caption, bootstyle=PRIMARY if count else (PRIMARY, OUTLINE))
+
+    def _reload_review(self):
+        review = self.review_window
+        if review and not review.busy and not review.issue:
+            review.reload_after_import()
+
+    def _load_review_count(self):
+        from utils.corrections import list_issues
+        from utils.review_window import background, file_count
+
+        generation = self.review_generation
+
+        def show(count):
+            if generation == self.review_generation:
+                self.show_review_count(count)
+
+        background(self, lambda: file_count(list_issues(self.output_dir / "outputs")), show,
+                   lambda _: show(None))
+
+    def _show_formula_notice(self, count=None):
+        if count is None:
+            try:
+                count = outdated_count(self.output_dir / "outputs")
+            except (OSError, sqlite3.Error) as exc:
+                logging.warning("Chưa kiểm tra được phiên bản cách tính: %s", exc)
+                return
+        if getattr(self, "_state_listener", None):
+            self._publish(replace(self.desktop_state, formula_notice=formula_notice(count) if count else ""))
+            return
+        if count:
+            self.formula_label.config(text=formula_notice(count))
+            self.formula_label.grid()
+        else:
+            self.formula_label.grid_remove()
 
     def on_processing_complete(self, result):
+        self._show_formula_notice(result.get("outdated_count"))
+        if "review_count" in result or result.get("review_error"):
+            self.show_review_count(result.get("review_count"))
+            review = self.review_window
+            if review and not review.busy:
+                if review.issue:
+                    review.status.configure(text="Vừa nhập thêm báo cáo. Kiểm tra tệp đang sửa trước khi lưu.")
+                elif self.view._after_import is not None:
+                    # A list being read refuses to close, so let the promised close go first.
+                    self.after(100, self._reload_review)
+                else:
+                    review.reload_after_import()
         self.set_gui_state(processing=False)
 
-        base_message = result.get("message", "Processing completed without a message.")
-        time_taken = result.get("time_taken")
-        processed_count = result.get("processed_count", 0)
-        skipped_count = result.get("skipped_count", 0)
-        skipped_details = result.get("skipped_details", [])
-        processing_errors = [
-            item
-            for item in skipped_details
-            if item.get("reason") != "Đã được xử lý trước đó"
-        ]
-
-        final_message = f"{base_message}\n\n"
-        final_message += f"- New files processed: {processed_count}\n"
-        final_message += f"- Files skipped: {skipped_count}\n"
-        if time_taken is not None:
-            final_message += f"- Execution time: {time_taken:.2f} seconds."
-        if processing_errors:
-            final_message += "\n\nFiles requiring review:"
-            for item in processing_errors[:10]:
-                final_message += (
-                    f"\n- {item.get('filename', '?')}: "
-                    f"{item.get('reason', 'Unknown error')}"
-                )
-            if len(processing_errors) > 10:
-                final_message += f"\n- {len(processing_errors) - 10} more files require review."
-
-        if self.email_enabled_var.get():
-            outcome = "Export failed" if result.get("export_failed") else "Processing Complete"
-            subject = f"[TDR Processor] {outcome} - {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-            try:
-                port = int(self.smtp_port_var.get())
-                # Get credentials from secure storage first, fallback to session vars
-                creds = get_smtp_credentials()
-                if creds:
-                    smtp_user, smtp_pass = creds
-                else:
-                    # Fallback to session-only credentials
-                    smtp_user = self.smtp_user_var.get()
-                    smtp_pass = self.smtp_pass_var.get()
-
-                if smtp_user and smtp_pass:
-                    send_notification_email(
-                        smtp_server=self.smtp_server_var.get(),
-                        smtp_port=port,
-                        smtp_user=smtp_user,
-                        smtp_pass=smtp_pass,
-                        recipient_email=self.recipient_email_var.get(),
-                        subject=subject,
-                        body=final_message,
-                    )
-                else:
-                    logging.warning(
-                        "[Email] SMTP credentials not configured. Email not sent."
-                    )
-            except ValueError:
-                logging.error("[Email] Cổng SMTP không hợp lệ. Phải là một số.")
-            except Exception as e:
-                logging.error(f"[Email] Lỗi không xác định khi cố gắng gửi email: {e}")
-
-        if result.get("export_failed"):
-            self.status_label.config(text="Export failed", bootstyle=WARNING)
-            messagebox.showerror("Export failed", final_message)
-            return
-
-        if (
-            result.get("errors")
-            or "error" in base_message.lower()
-            or "no data" in base_message.lower()
-            or processed_count == 0
-            or processing_errors
-        ):
-            self.status_label.config(
-                text="⚠️ Completed with warnings", bootstyle=WARNING
-            )
-            _send_toast(
-                "TDR Processor ⚠️",
-                f"Hoàn thành với cảnh báo.\n{processed_count} file xử lý, {skipped_count} bỏ qua.",
-            )
-            messagebox.showwarning("Processing Result", final_message)
+        waiting = result.get("export_failed") and result.get("retryable_export")
+        if waiting and self.desktop_state.source != "watch":
+            self._manual_retry = self._pending_batch
+            self._retry_timer = self.after(4000, self._retry_pending)
         else:
-            self.status_label.config(text="✅ Processing successful", bootstyle=SUCCESS)  # type: ignore[call-arg]
-            # S4-11: Toast notification khi xử lý xong
-            _send_toast(
-                "TDR Processor ✅",
-                f"Hoàn thành! {processed_count} file, {skipped_count} bỏ qua."
-                + (f" ({time_taken:.1f}s)" if time_taken else ""),
-            )
-            messagebox.showinfo("Complete", final_message)
-            if messagebox.askyesno(
-                "Open Folder", "Would you like to open the output folder?"
-            ):
-                self.open_output_folder()
+            self._manual_retry = None
+        state = self.desktop_state.finish(result, retrying=bool(waiting))
+        closing = self.view._after_import is not None
+        # Tell what this import did before a store problem can replace the card.
+        self._publish(state)
+        self.history.record(state)
+        if not self._check_store():
+            return
+        if not closing and not state.retrying and not result.get("export_failed"):
+            questions = list(result.get("date_questions") or []) + self._date_queue
+            self._date_queue = []
+            if questions:
+                self._ask_dates(questions)
+        if self.email_enabled_var.get() and state.phase != Phase.UNCHANGED:
+            self._notify_import(state)
+
+    def _notify_import(self, state):
+        # Read Tk variables here. Only credentials lookup and SMTP run off-thread.
+        version = self._mail_version
+        server, port = self.smtp_server_var.get(), self.smtp_port_var.get()
+        recipient = self.recipient_email_var.get()
+        session = (self.smtp_user_var.get(), self.smtp_pass_var.get())
+        subject = "[TDR] Kết quả nhập " + datetime.now().strftime("%d/%m/%Y %H:%M")
+        body = "\n".join([state.message, *(f"{r.filename} · {r.reason}" for r in state.issues)])
+
+        def notify():
+            ok = False
+            try:
+                user, password = get_smtp_credentials() or session
+                if user and password:
+                    ok = send_notification_email(
+                        smtp_server=server, smtp_port=int(port), smtp_user=user, smtp_pass=password,
+                        recipient_email=recipient, subject=subject, body=body,
+                    )
+            except Exception:
+                logging.warning("[Email] Không gửi được thông báo.")
+            self._mail_events.put((version, ok))
+
+        threading.Thread(target=notify, daemon=True).start()
 
     def open_output_folder(self):
         output_path = self.output_dir / "outputs"
@@ -1144,8 +1063,11 @@ class App(ttkb.Window):  # type: ignore[misc]
             messagebox.showerror("Error", f"Folder does not exist: {output_path}")
 
     def set_gui_state(self, processing: bool):
+        if self._state_listener:
+            return  # Alternate renderers derive their controls from Phase.
         state = tk.DISABLED if processing else tk.NORMAL
         self.process_button.config(state=state)
+        self.review_button.config(state=state)
         self.auto_mode_check.config(state=state)
         self.overwrite_check.config(state=state)
         self.settings_button.config(state=state)
@@ -1164,9 +1086,14 @@ class App(ttkb.Window):  # type: ignore[misc]
                 )
 
     def update_status(self, text: str):
-        self.status_label.config(text=f"🔄 {text}")
+        if not self._state_listener:
+            self.after(0, lambda: self.status_label.config(text=f"🔄 {text}"))
 
     def update_progress(self, current, total):
+        if self._state_listener:
+            value = int(100 * current / total) if total else 0
+            self.after(0, lambda: self._publish(replace(self.desktop_state, progress=value)))
+            return
         if total > 0:
             percentage = (current / total) * 100
             self.progress_bar["value"] = percentage
@@ -1175,29 +1102,6 @@ class App(ttkb.Window):  # type: ignore[misc]
             self.progress_bar["value"] = 0
             self.progress_label.config(text="0%")
 
-    # ── S4-10: Drag & Drop handler ────────────────────────────────────────────
-    def _on_files_dropped(self, event):
-        """Xử lý file được kéo-thả vào cửa sổ."""
-        raw = event.data
-        # tkinterdnd2 trả về chuỗi; các đường dẫn có thể bọc trong {}
-        import re as _re
-
-        paths = _re.findall(r"\{([^}]+)\}|(\S+)", raw)
-        file_paths = [Path(p[0] or p[1]) for p in paths]
-        excel_files = [
-            p
-            for p in file_paths
-            if p.suffix.lower() in (".xlsx", ".xls") and p.exists()
-        ]
-        if excel_files:
-            logging.info(f"[DnD] Nhận {len(excel_files)} file(s) từ kéo-thả.")
-            self.start_processing(input_files=excel_files)
-        else:
-            messagebox.showwarning(
-                "Drag & Drop", "Chỉ chấp nhận file .xlsx / .xls hợp lệ."
-            )
-
-    # ── S4-3: System Tray ─────────────────────────────────────────────────────
     def _start_system_tray(self):
         """Khởi chạy pystray icon trong background thread."""
         if not _PYSTRAY_AVAILABLE:
@@ -1219,12 +1123,15 @@ class App(ttkb.Window):  # type: ignore[misc]
         self.after(0, self.lift)
 
     def _tray_quit(self, *_):
-        if self._tray_icon:
-            self._tray_icon.stop()
-        self.after(0, self._force_destroy)
+        self.after(0, lambda: self._request_close(True))
 
     def _force_destroy(self):
-        self.save_settings()
+        if self.review_window and not self.review_window.close():
+            self.review_window.lift()
+            return
+        self._stop_web_dashboard()
+        if self._tray_icon:
+            self._tray_icon.stop()
         if self.watcher:
             self.watcher.stop()
         if self.scheduler:
@@ -1232,42 +1139,22 @@ class App(ttkb.Window):  # type: ignore[misc]
         self.destroy()
 
     def on_closing(self):
-        """Nhấn X → minimize xuống system tray (nếu có), hoặc thoát hẳn."""
-        if self.processor_thread and self.processor_thread.is_alive():
-            if not messagebox.askyesno(
-                "Exit", "A process is running. Are you sure you want to exit?"
-            ):
-                return
+        self._request_close(False)
 
-        if _PYSTRAY_AVAILABLE and self._tray_icon:
-            # Ẩn cửa sổ, tiếp tục chạy trong tray
+    def _request_close(self, force):
+        from desktop_ui import HIDE_NOTICE
+        def hide():
             self.withdraw()
-            return
-
-        self.save_settings()
-        if self.watcher:
-            self.watcher.stop()
-        if self.scheduler:
-            self.scheduler.stop()
-        self.destroy()
+            _send_toast(*HIDE_NOTICE)
+        self.view.request_close(bool(self.scheduler and self.scheduler.is_running()),
+                                bool(not force and self._tray_icon and getattr(self._tray_icon, "visible", False)),
+                                hide, self._force_destroy)
 
 
 def _run_dashboard_server() -> None:
     import dashboard_api
 
-    print(f"[TDR Dashboard] http://{dashboard_api.DASH_HOST}:{dashboard_api.PORT}")
-    if not dashboard_api.DB_PATH.exists():
-        print(f"[WARN] Database not found: {dashboard_api.DB_PATH}")
-        csv_found = any(
-            (dashboard_api.CSV_DIR / f).exists()
-            for f in dashboard_api._CSV_MAP.values()
-        )
-        print(
-            f"[INFO] CSV fallback {'available' if csv_found else 'NOT available - run TDR processing first'}"
-        )
-    dashboard_api.app.run(
-        host=dashboard_api.DASH_HOST, port=dashboard_api.PORT, debug=False
-    )
+    dashboard_api.run_server()
 
 
 if __name__ == "__main__":

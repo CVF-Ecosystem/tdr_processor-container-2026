@@ -178,13 +178,13 @@ function ErrorTypeBadge({
 }) {
   if (t === "Terminal Convenience") return /*#__PURE__*/React.createElement("span", {
     className: "bx br_"
-  }, "Terminal");
+  }, "Do cảng (Stop 1)");
   if (t === "Non-Terminal Convenience") return /*#__PURE__*/React.createElement("span", {
     className: "bx ba_"
-  }, "Non-Terminal");
+  }, "Do hãng tàu (Stop 2)");
   return /*#__PURE__*/React.createElement("span", {
     className: "bx bp_"
-  }, "Force Majeure");
+  }, t === "Other/Force Majeure" ? "Bất khả kháng (Stop 3)" : "Chưa rõ nhóm");
 }
 function StopCategoryBadge({
   cat
@@ -367,7 +367,7 @@ function VesselTable({
       width: 6,
       height: 6,
       borderRadius: "50%",
-      background: v.nmph >= KPI_TARGET ? COLORS.green : COLORS.red
+      background: v.nmph == null ? "var(--t2)" : v.nmph >= KPI_TARGET ? COLORS.green : COLORS.red
     }
   })), /*#__PURE__*/React.createElement("td", {
     className: "tb"
@@ -392,7 +392,7 @@ function VesselTable({
     className: "tr"
   }, v.portstay != null ? v.portstay.toFixed(1) : "—"), /*#__PURE__*/React.createElement("td", {
     className: "tr"
-  }, v.net.toFixed(1)), /*#__PURE__*/React.createElement("td", {
+  }, v.net?.toFixed(1) ?? "—"), /*#__PURE__*/React.createElement("td", {
     className: "tr"
   }, v.cranes), /*#__PURE__*/React.createElement("td", {
     className: "tr",
@@ -408,14 +408,14 @@ function VesselTable({
   }, /*#__PURE__*/React.createElement("div", {
     className: "kd-dot",
     style: {
-      background: v.nmph >= KPI_TARGET ? COLORS.green : COLORS.red
+      background: v.nmph == null ? "var(--t2)" : v.nmph >= KPI_TARGET ? COLORS.green : COLORS.red
     }
   }), /*#__PURE__*/React.createElement("span", {
     style: {
-      color: v.nmph >= KPI_TARGET ? COLORS.green : COLORS.red,
+      color: v.nmph == null ? "var(--t2)" : v.nmph >= KPI_TARGET ? COLORS.green : COLORS.red,
       fontWeight: 700
     }
-  }, v.nmph.toFixed(1)))), /*#__PURE__*/React.createElement("td", {
+  }, v.nmph?.toFixed(1) ?? "—"))), /*#__PURE__*/React.createElement("td", {
     className: "tr"
   }, v.dis.toLocaleString()), /*#__PURE__*/React.createElement("td", {
     className: "tr"
@@ -438,7 +438,7 @@ function VesselTable({
     style: {
       color: COLORS.red
     }
-  }, data.filter(v => v.nmph < KPI_TARGET).length, " ", t("below_kpi", "below"))), /*#__PURE__*/React.createElement("button", {
+  }, data.filter(v => v.nmph != null && v.nmph < KPI_TARGET).length, " ", t("below_kpi", "below"))), /*#__PURE__*/React.createElement("button", {
     className: "pb",
     onClick: () => setPg(p => p - 1),
     disabled: pg === 0
@@ -1941,7 +1941,7 @@ function VesselAccordion({
       height: 8,
       borderRadius: '50%',
       flexShrink: 0,
-      background: v.nmph >= kt ? COLORS.green : COLORS.red
+      background: v.nmph == null ? "var(--t2)" : v.nmph >= kt ? COLORS.green : COLORS.red
     }
   }), /*#__PURE__*/React.createElement("div", {
     style: {
@@ -1972,12 +1972,12 @@ function VesselAccordion({
     s: v.st
   }), /*#__PURE__*/React.createElement("span", {
     style: {
-      color: v.nmph >= kt ? COLORS.green : COLORS.red,
+      color: v.nmph == null ? "var(--t2)" : v.nmph >= kt ? COLORS.green : COLORS.red,
       fontWeight: 700,
       fontSize: 13,
       fontFamily: 'var(--mono)'
     }
-  }, v.nmph.toFixed(1)), /*#__PURE__*/React.createElement("span", {
+  }, v.nmph?.toFixed(1) ?? "—"), /*#__PURE__*/React.createElement("span", {
     style: {
       fontSize: 11,
       color: 'var(--t4)'
@@ -1986,7 +1986,7 @@ function VesselAccordion({
     className: "acc-bd"
   }, /*#__PURE__*/React.createElement("div", {
     className: "acc-grid"
-  }, [['ATB', v.ata || '—'], ['ATD', v.atd || '—'], ['Portstay', v.portstay ? `${v.portstay.toFixed(1)}h` : '—'], ['Net Wk', `${v.net.toFixed(1)}h`], ['GMPH', v.gmph.toFixed(1)], ['NMPH', v.nmph.toFixed(1)], ['Discharge', v.dis], ['Load', v.load], ['Conts', v.conts], ['TEUs', v.teus], ['Cranes', v.cranes], ['CI', v.ci.toFixed(1)]].map(([k, val]) => /*#__PURE__*/React.createElement("div", {
+  }, [['ATB', v.ata || '—'], ['ATD', v.atd || '—'], ['Portstay', v.portstay ? `${v.portstay.toFixed(1)}h` : '—'], ['Net Wk', v.net == null ? "—" : `${v.net.toFixed(1)}h`], ['GMPH', v.gmph.toFixed(1)], ['NMPH', v.nmph?.toFixed(1) ?? "—"], ['Discharge', v.dis], ['Load', v.load], ['Conts', v.conts], ['TEUs', v.teus], ['Cranes', v.cranes], ['CI', v.ci.toFixed(1)]].map(([k, val]) => /*#__PURE__*/React.createElement("div", {
     key: k,
     className: "acc-cell"
   }, /*#__PURE__*/React.createElement("div", {
@@ -1994,7 +1994,7 @@ function VesselAccordion({
   }, k), /*#__PURE__*/React.createElement("div", {
     className: "acc-cv",
     style: {
-      color: k === 'NMPH' ? v.nmph >= kt ? COLORS.green : COLORS.red : 'var(--t1)'
+      color: k === 'NMPH' ? v.nmph == null ? "var(--t2)" : v.nmph >= kt ? COLORS.green : COLORS.red : 'var(--t1)'
     }
   }, val))))))));
 }
@@ -2265,6 +2265,33 @@ function MobileBottomNav({
     }
   }, delayCount))));
 }
+function qcRate(rows, hours) {
+  const duration = rows.reduce((sum, q) => sum + q[hours], 0);
+  return duration > 0 ? rows.reduce((sum, q) => sum + q.tot, 0) / duration : 0;
+}
+function ReportChecks({vessels}) {
+  const old = vessels.filter(v => v.oldFormula).length;
+  const qc = vessels.filter(v => v.qcCheck).length;
+  const missing = vessels.filter(v => v.qcMissing).length;
+  const breaks = vessels.filter(v => v.breakCheck).length;
+  const waits = vessels.filter(v => v.waitReason).length;
+  const summary = [
+    old && old + " chuyến tính theo cách cũ. Chọn lại thư mục Excel để tính lại.",
+    missing && missing + " chuyến không có dòng QC",
+    qc && qc + " chuyến chưa tính vào năng suất QC, cần đối chiếu",
+    breaks && breaks + " chuyến cần kiểm tra giờ ngưng",
+    waits && waits + " chuyến có giờ chờ"
+  ].filter(Boolean);
+  if (!summary.length) return null;
+  const h = React.createElement;
+  return h("details", {style: {padding: "12px", marginBottom: "12px", border: "1px solid #bd8a28", borderRadius: "10px", lineHeight: 1.5}},
+    h("summary", {style: {cursor: "pointer", fontWeight: 600}}, summary.join(" · ")),
+    h("ul", {style: {maxHeight: "16rem", overflowY: "auto", paddingLeft: "20px"}},
+      vessels.filter(v => v.qcMissing || v.qcCheck || v.breakCheck || v.waitReason || v.oldFormula).map(v =>
+        h("li", {key: v.id}, [v.name + " · " + v.voyage, v.qcMissing && "Không có dòng QC", v.qcCheck, v.breakCheck,
+          v.waitReason && v.waitReason + " (" + v.waitHours + " giờ)", v.oldFormula && "Cách tính cũ"].filter(Boolean).join(" — ")))));
+}
+
 function MobilePages({
   nav,
   kpi,
@@ -2325,10 +2352,10 @@ function MobilePages({
       spark: sp.t
     }, {
       lbl: "Net M/h",
-      val: kpi.avgNmph.toFixed(1),
+      val: kpi.eligibleCount ? kpi.avgNmph.toFixed(1) : "—",
       ic: delta >= 0 ? COLORS.green : COLORS.red,
       icon: "📈",
-      dl: `${delta >= 0 ? "+" : ""}${delta.toFixed(1)} KPI`,
+      dl: !kpi.eligibleCount ? "Chưa có số liệu Net" : `${delta >= 0 ? "+" : ""}${delta.toFixed(1)} KPI`,
       dlt: delta >= 0 ? "pos" : "neg",
       spark: sp.nm
     }, {
@@ -2342,16 +2369,16 @@ function MobilePages({
       spark: sp.dl
     }, {
       lbl: "Portstay",
-      val: kpi.avgPs.toFixed(1),
+      val: kpi.excludedDates && !kpi.avgPs ? "—" : kpi.avgPs.toFixed(1),
       unit: "h",
       ic: COLORS.cyan,
       icon: "⚓",
-      dl: "avg",
+      dl: kpi.excludedDates ? `Chưa tính ${kpi.excludedDates} chuyến cần kiểm tra ngày` : "avg",
       dlt: "neu",
       spark: sp.ps
     }, {
       lbl: "Net Wk",
-      val: kpi.avgNet.toFixed(1),
+      val: kpi.eligibleCount ? kpi.avgNet.toFixed(1) : "—",
       unit: "h",
       ic: COLORS.amber,
       icon: "⏱",
@@ -2423,7 +2450,7 @@ function MobilePages({
       spark: sp.v
     }, {
       lbl: "Avg Net M/h",
-      val: qcData.length ? (qcData.reduce((s, q) => s + q.nmh, 0) / qcData.length).toFixed(1) : "—",
+      val: qcData.length ? qcRate(qcData, "nH").toFixed(1) : "—",
       ic: COLORS.green,
       icon: "📈",
       dl: "vs KPI",
@@ -2475,7 +2502,7 @@ function MobilePages({
       spark: sp.v
     }, {
       lbl: "Avg Net M/h",
-      val: qcOpData.length ? (qcOpData.reduce((s, q) => s + q.nmh, 0) / qcOpData.length).toFixed(1) : "—",
+      val: qcOpData.length ? qcRate(qcOpData, "nH").toFixed(1) : "—",
       ic: COLORS.green,
       icon: "📈",
       dl: "vs KPI",
@@ -3829,6 +3856,7 @@ function App() {
     const tvs = vessels.length || 0;
     if (tvs === 0) return {
       tvs: 0,
+      eligibleCount: 0,
       tteus: 0,
       avgPs: 0,
       avgNet: 0,
@@ -3841,19 +3869,22 @@ function App() {
       spark: sp
     };
     const tteus = vessels.reduce((s, v) => s + (v.teus || 0), 0);
-    const comp = vessels.filter(v => v.portstay);
+    const excludedDates = vessels.filter(v => v.dateChecks?.length).length;
+    const comp = vessels.filter(v => v.portstay && !v.dateChecks?.length);
     const avgPs = comp.length ? comp.reduce((s, v) => s + (v.portstay || 0), 0) / comp.length : 0;
-    const avgNet = vessels.reduce((s, v) => s + (v.net || 0), 0) / tvs;
-    const avgNmph = vessels.reduce((s, v) => s + (v.nmph || 0), 0) / tvs;
+    const eligible = vessels.filter(v => Number.isFinite(v.net) && v.net > 0 && Number.isFinite(v.nmph));
+    const avgNet = eligible.length ? eligible.reduce((s, v) => s + v.net, 0) / eligible.length : 0;
+    const avgNmph = eligible.length ? eligible.reduce((s, v) => s + v.nmph, 0) / eligible.length : 0;
     const tdHrs = delays.reduce((s, d) => s + (d.dur || 0), 0);
     const avgDly = tvs ? tdHrs / tvs : 0;
-    const above = vessels.filter(v => (v.nmph || 0) >= kt).length;
+    const above = eligible.filter(v => v.nmph >= kt).length;
     const termHrs = delays.filter(d => d.type === "Terminal Convenience").reduce((s, d) => s + (d.dur || 0), 0);
     const tcPct = tdHrs > 0 ? Math.round(termHrs / tdHrs * 100) : 0;
     return {
       tvs,
       tteus,
-      avgPs,
+      avgPs, excludedDates,
+      eligibleCount: eligible.length,
       avgNet,
       avgNmph,
       tdHrs,
@@ -3866,7 +3897,7 @@ function App() {
   }, [vessels, delays, kt, sp, reportDate]);
   const activeFiltersCount = (fDateFrom || fDateTo ? 1 : 0) + (fOp ? 1 : 0) + (fBerth ? 1 : 0) + (fVessel ? 1 : 0);
   const moveDelta = kpi.avgNmph - kt;
-  const NOTIFS = vessels.filter(v => (v.nmph || 0) < kt).slice(0, 5).map(v => ({
+  const NOTIFS = vessels.filter(v => v.nmph != null && v.nmph < kt).slice(0, 5).map(v => ({
     t: `KPI Alert — ${v.name}`,
     s: `Net M/h: ${(v.nmph || 0).toFixed(1)} vs target ${kt}`,
     c: (v.nmph || 0) < kt - 1 ? COLORS.red : COLORS.amber
@@ -3920,13 +3951,13 @@ function App() {
         key = dateStr.slice(0, 4) + "-Q" + Math.ceil(m / 3);
       }
       if (!buckets[key]) buckets[key] = {
-        gmhS: 0,
-        nmhS: 0,
-        cnt: 0
+        grossHours: 0,
+        netHours: 0,
+        moves: 0
       };
-      buckets[key].gmhS += q.gmh;
-      buckets[key].nmhS += q.nmh;
-      buckets[key].cnt++;
+      buckets[key].grossHours += q.gH;
+      buckets[key].netHours += q.nH;
+      buckets[key].moves += q.tot;
     });
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     return Object.entries(buckets).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => {
@@ -3951,8 +3982,8 @@ function App() {
       }
       return {
         lbl: displayLabel,
-        gmh: v.cnt ? v.gmhS / v.cnt : 0,
-        nmh: v.cnt ? v.nmhS / v.cnt : 0
+        gmh: v.grossHours ? v.moves / v.grossHours : 0,
+        nmh: v.netHours ? v.moves / v.netHours : 0
       };
     });
   }, [filteredQc, craneGroupBy, vessels]);
@@ -3988,13 +4019,13 @@ function App() {
         key = dateStr.slice(0, 4) + "-Q" + Math.ceil(m / 3);
       }
       if (!buckets[key]) buckets[key] = {
-        gmhS: 0,
-        nmhS: 0,
-        cnt: 0
+        grossHours: 0,
+        netHours: 0,
+        moves: 0
       };
-      buckets[key].gmhS += q.gmh;
-      buckets[key].nmhS += q.nmh;
-      buckets[key].cnt++;
+      buckets[key].grossHours += q.gH;
+      buckets[key].netHours += q.nH;
+      buckets[key].moves += q.tot;
     });
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     return Object.entries(buckets).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => {
@@ -4019,8 +4050,8 @@ function App() {
       }
       return {
         lbl: displayLabel,
-        gmh: v.cnt ? v.gmhS / v.cnt : 0,
-        nmh: v.cnt ? v.nmhS / v.cnt : 0
+        gmh: v.grossHours ? v.moves / v.grossHours : 0,
+        nmh: v.netHours ? v.moves / v.netHours : 0
       };
     });
   }, [filteredQcOp, craneGroupBy, vessels]);
@@ -4028,10 +4059,10 @@ function App() {
     if (!apiData) return "Loading...";
     const activeCranesCount = new Set(filteredQcOp.map(q => q.qc)).size;
     const critCount = delays.filter(d => d.dur >= 1).length;
-    const belowKpiCount = vessels.filter(v => (v.nmph || 0) < kt).length;
+    const belowKpiCount = vessels.filter(v => v.nmph != null && v.nmph < kt).length;
     switch (nav) {
       case "overview":
-        return `${reportDate || "—"} · ${vessels.length} vessels · ${kpi.above}/${kpi.tvs} above KPI`;
+        return `${reportDate || "—"} · ${vessels.length} vessels · ${kpi.above}/${kpi.eligibleCount} above KPI`;
       case "vessels":
         return `${vessels.length} vessels · ${vessels.filter(v => v.st === "Berthed").length} berthed · ${vessels.filter(v => v.st === "Completed").length} completed · ${belowKpiCount} below KPI`;
       case "cranes":
@@ -4520,7 +4551,7 @@ function App() {
     onClick: () => exportToCSV(vessels, "vessel_summary")
   }, t("btn_export", "↓ Export")), /*#__PURE__*/React.createElement("button", {
     className: "btn br2x"
-  }, "⚠ ", vessels.filter(v => (v.nmph || 0) < kt).length, " ", t("btn_below_kpi", "Below KPI"))), nav === "cranes" && /*#__PURE__*/React.createElement("button", {
+  }, "⚠ ", vessels.filter(v => v.nmph != null && v.nmph < kt).length, " ", t("btn_below_kpi", "Below KPI"))), nav === "cranes" && /*#__PURE__*/React.createElement("button", {
     className: "btn bg",
     onClick: () => exportToCSV(filteredQc, "qc_productivity")
   }, t("btn_export", "↓ Export")), nav === "operators" && /*#__PURE__*/React.createElement("button", {
@@ -4795,7 +4826,7 @@ function App() {
       flex: 1,
       overflowY: "auto"
     }
-  }, /*#__PURE__*/React.createElement(MobilePages, {
+  }, React.createElement(ReportChecks, {vessels}), /*#__PURE__*/React.createElement(MobilePages, {
     nav: nav,
     kpi: kpi,
     vessels: vessels,
@@ -4808,7 +4839,7 @@ function App() {
     theme: theme
   })) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("main", {
     className: "cnt"
-  }, nav === "overview" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+  }, React.createElement(ReportChecks, {vessels}), nav === "overview" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "kg k6"
   }, /*#__PURE__*/React.createElement(KpiCard, {
     lbl: "Active Vessels",
@@ -4828,19 +4859,19 @@ function App() {
     spark: sp.t
   }), /*#__PURE__*/React.createElement(KpiCard, {
     lbl: "Avg Net M/h",
-    val: kpi.avgNmph.toFixed(1),
+    val: kpi.eligibleCount ? kpi.avgNmph.toFixed(1) : "—",
     ic: moveDelta >= 0 ? COLORS.green : COLORS.red,
     icon: "📈",
-    dl: `${moveDelta >= 0 ? "+" : ""}${moveDelta.toFixed(1)} vs KPI`,
+    dl: !kpi.eligibleCount ? "Chưa có số liệu Net" : `${moveDelta >= 0 ? "+" : ""}${moveDelta.toFixed(1)} vs KPI`,
     dlt: moveDelta >= 0 ? "pos" : "neg",
     spark: sp.nm
   }), /*#__PURE__*/React.createElement(KpiCard, {
     lbl: "Avg Portstay",
-    val: kpi.avgPs.toFixed(1),
+    val: kpi.excludedDates && !kpi.avgPs ? "—" : kpi.avgPs.toFixed(1),
     unit: "h",
     ic: COLORS.cyan,
     icon: "⚓",
-    dl: "per vessel",
+    dl: kpi.excludedDates ? `Chưa tính ${kpi.excludedDates} chuyến cần kiểm tra ngày` : "per vessel",
     dlt: "neu",
     spark: sp.ps
   }), /*#__PURE__*/React.createElement(KpiCard, {
@@ -4947,16 +4978,16 @@ function App() {
     spark: sp.t
   }), /*#__PURE__*/React.createElement(KpiCard, {
     lbl: "Avg Portstay",
-    val: kpi.avgPs.toFixed(1),
+    val: kpi.excludedDates && !kpi.avgPs ? "—" : kpi.avgPs.toFixed(1),
     unit: "h",
     ic: COLORS.cyan,
     icon: "⚓",
-    dl: "average",
+    dl: kpi.excludedDates ? `Chưa tính ${kpi.excludedDates} chuyến cần kiểm tra ngày` : "average",
     dlt: "neu",
     spark: sp.ps
   }), /*#__PURE__*/React.createElement(KpiCard, {
     lbl: "Avg Net Wk",
-    val: kpi.avgNet.toFixed(1),
+    val: kpi.eligibleCount ? kpi.avgNet.toFixed(1) : "—",
     unit: "h",
     ic: COLORS.amber,
     icon: "⏱",
@@ -4965,15 +4996,15 @@ function App() {
     spark: sp.nw
   }), /*#__PURE__*/React.createElement(KpiCard, {
     lbl: "Avg Net M/h",
-    val: kpi.avgNmph.toFixed(1),
+    val: kpi.eligibleCount ? kpi.avgNmph.toFixed(1) : "—",
     ic: moveDelta >= 0 ? COLORS.green : COLORS.red,
     icon: "📈",
-    dl: `${moveDelta >= 0 ? "+" : ""}${moveDelta.toFixed(1)} KPI`,
+    dl: !kpi.eligibleCount ? "Chưa có số liệu Net" : `${moveDelta >= 0 ? "+" : ""}${moveDelta.toFixed(1)} KPI`,
     dlt: moveDelta >= 0 ? "pos" : "neg",
     spark: sp.nm
   }), /*#__PURE__*/React.createElement(KpiCard, {
     lbl: "Above KPI",
-    val: `${kpi.above}/${kpi.tvs}`,
+    val: !kpi.eligibleCount ? "—" : `${kpi.above}/${kpi.eligibleCount}`,
     ic: COLORS.green,
     icon: "✓",
     dl: "passing",
@@ -5451,8 +5482,8 @@ function App() {
     const sortedQc = [...filteredQc].sort((a, b) => a.qc.localeCompare(b.qc) || (a.vessel || '').localeCompare(b.vessel || ''));
     const activeQcPageRows = sortedQc.slice(qcPg * qcPerPage, (qcPg + 1) * qcPerPage);
     const totalPages = Math.ceil(filteredQc.length / qcPerPage);
-    const avgGmh = filteredQc.length ? filteredQc.reduce((s, q) => s + q.gmh, 0) / filteredQc.length : 0;
-    const avgNmh = filteredQc.length ? filteredQc.reduce((s, q) => s + q.nmh, 0) / filteredQc.length : 0;
+    const avgGmh = qcRate(filteredQc, "gH");
+    const avgNmh = qcRate(filteredQc, "nH");
     const totalDelayH = filteredQc.reduce((s, q) => s + q.dH, 0);
     return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
       className: "kg k4"
@@ -5774,12 +5805,12 @@ function App() {
     const sortedQc = [...filteredQcOp].sort((a, b) => a.qc.localeCompare(b.qc) || (a.vessel || '').localeCompare(b.vessel || ''));
     const activeQcPageRows = sortedQc.slice(qcPg * qcPerPage, (qcPg + 1) * qcPerPage);
     const totalPages = Math.ceil(filteredQcOp.length / qcPerPage);
-    const avgGmh = filteredQcOp.length ? filteredQcOp.reduce((s, q) => s + q.gmh, 0) / filteredQcOp.length : 0;
-    const avgNmh = filteredQcOp.length ? filteredQcOp.reduce((s, q) => s + q.nmh, 0) / filteredQcOp.length : 0;
+    const avgGmh = qcRate(filteredQcOp, "gH");
+    const avgNmh = qcRate(filteredQcOp, "nH");
     const totalDelayH = filteredQcOp.reduce((s, q) => s + q.dH, 0);
     const activeCranesCount = new Set(filteredQcOp.map(q => q.qc)).size;
-    const avgGmhCrane = qcData.length ? qcData.reduce((s, q) => s + q.gmh, 0) / qcData.length : 0;
-    const avgNmhCrane = qcData.length ? qcData.reduce((s, q) => s + q.nmh, 0) / qcData.length : 0;
+    const avgGmhCrane = qcRate(filteredQc, "gH");
+    const avgNmhCrane = qcRate(filteredQc, "nH");
     const gmhDelta = avgGmh - avgGmhCrane;
     const nmhDelta = avgNmh - avgNmhCrane;
     return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
@@ -5809,7 +5840,7 @@ function App() {
       style: {
         color: COLORS.amber
       }
-    }, "Điều chỉnh theo Operator"), " — Tab này chỉ tính thời gian dừng do ", /*#__PURE__*/React.createElement("strong", null, "người lái cần trục"), " kiểm soát (Stop Time). Các nguyên nhân ngoài tầm kiểm soát (sự cố thiết bị, chờ tàu, thời tiết…) ", /*#__PURE__*/React.createElement("strong", null, "đã được loại trừ"), ".", (nmhDelta > 0 || gmhDelta > 0) && /*#__PURE__*/React.createElement("span", {
+    }, "Net lái cẩu"), " — Trừ cả Stop 1 (cảng), Stop 2 (hãng tàu) và Stop 3 (bất khả kháng). Net khai thác cảng chỉ trừ Stop 2 và 3.", (nmhDelta > 0 || gmhDelta > 0) && /*#__PURE__*/React.createElement("span", {
       style: {
         color: COLORS.green
       }

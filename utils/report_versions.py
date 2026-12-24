@@ -20,7 +20,10 @@ import pandas as pd
 import config
 from utils.output_store import DATABASE, REPORTS, digest
 
+EDIT_CONFLICT = "Chuyến đã sửa trong ứng dụng."
 STATUS = "TDR Status"
+REVISION = "TDR Revision"
+REVISION_DETAIL = "TDR Revision Detail"
 NO_QC = "Chưa đủ chi tiết QC. Tổng tạm tính."
 REVIEW = "Cần đối chiếu các bản cùng tàu và chuyến. Tổng tạm tính."
 
@@ -73,6 +76,27 @@ def _connect(root):
     conn = sqlite3.connect((Path(root) / DATABASE).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def outdated_count(root):
+    """Count active summaries, never archived payloads or empty QC fields."""
+    if not (Path(root) / DATABASE).is_file():
+        return 0
+    with closing(_connect(root)) as conn:
+        if "vessel_summary" not in _tables(conn):
+            return 0
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(vessel_summary)")}
+        if config.FORMULA_VERSION_COL not in columns:
+            return conn.execute("SELECT COUNT(*) FROM vessel_summary").fetchone()[0]
+        return conn.execute(
+            f'SELECT COUNT(*) FROM vessel_summary WHERE "{config.FORMULA_VERSION_COL}" IS NOT ?',
+            (config.FORMULA_VERSION,),
+        ).fetchone()[0]
+
+
+def formula_notice(count):
+    return (f"{count} chuyến tính theo cách cũ. Chọn lại các tệp Excel gốc để tính lại."
+            if count else "")
 
 
 def history_warnings(root):
@@ -186,8 +210,16 @@ class Version:
     modified: str | None
     trip: tuple
     payload: str | None = None
+    web_detail: str | None = None
+    confirmed: str = ""
+    vessel: str = ""
+    number: str = ""
 
     def save(self, conn, active):
+        # Keep details by revision, including archived revisions restored later.
+        if self.web_detail is not None:
+            conn.execute("CREATE TABLE IF NOT EXISTS _tdr_web_detail(report_id TEXT PRIMARY KEY, detail TEXT NOT NULL)")
+            conn.execute("INSERT OR REPLACE INTO _tdr_web_detail VALUES (?,?)", (self.report_id, self.web_detail))
         conn.execute(
             """INSERT INTO _tdr_versions VALUES (?,?,?,?,?,?,?)
             ON CONFLICT(report_id) DO UPDATE SET active=excluded.active, payload=excluded.payload,
@@ -255,7 +287,13 @@ def decode(version):
 
 class Versions:
     def __init__(self, root, hashes):
+        self.edits = {}
+        self.edit_parents = {}
+        self.edit_dates = {}
+        self.protected_pairs = {}
+        self.new_edit = None
         self.live = {}
+        self.outdated = set()
         self.retired = {}
         self.added = {}
         self.removed = {}
@@ -269,6 +307,13 @@ class Versions:
             tables = _tables(conn)
             if "_tdr_history_issues" in tables:
                 self.issues = list(conn.execute("SELECT DISTINCT filename,reason FROM _tdr_history_issues"))
+            if "_tdr_edits" in tables:
+                for uid, parent, saved, changes in conn.execute(
+                    "SELECT report_id, previous_id, saved, changes FROM _tdr_edits"
+                ):
+                    self.edits[uid] = changes
+                    self.edit_parents[uid] = parent
+                    self.edit_dates[uid] = saved
             records = {}
             if "_tdr_versions" in tables:
                 for row in conn.execute(
@@ -285,9 +330,39 @@ class Versions:
                 alias = row["Filename"]
                 ver = records.get(alias) or Version(alias, uuid4().hex, alias, hashes.get(alias), None, ())
                 ver.trip = voyage(row)
+                ver.confirmed = row.get("Review Confirmed") or ""
+                ver.vessel = str(row.get("Vessel Name") or "")
+                ver.number = str(row.get("Voyage") or "")
+                if row.get(config.FORMULA_VERSION_COL) != config.FORMULA_VERSION:
+                    self.outdated.add(alias)
                 if alias in self.live:
                     raise ValueError("Nhiều báo cáo dùng chung mã. Cần đối chiếu lịch sử.")
                 self.live[alias] = ver
+                if self.trail(ver.report_id):
+                    self.protected_pairs[ver.trip[:2]] = ver
+                    # Revisions carry the full edit trail. Older app versions only
+                    # stored changed cell addresses, so recover those pairs from snapshots.
+                    uid = ver.report_id
+                    for change in reversed(json.loads(self.edits[uid])):
+                        uid = self.edit_parents.get(uid)
+                        pair = change.get("previous_pair")
+                        if pair is None and uid in self.retired:
+                            payload, = conn.execute(
+                                "SELECT payload FROM _tdr_versions WHERE report_id=?", (uid,)
+                            ).fetchone()
+                            frame = json.loads(payload)[config.VESSEL_MASTER_FILE]
+                            pair = voyage(dict(zip(frame["columns"], frame["data"][0])))[:2]
+                        if pair and all(pair):
+                            self.protected_pairs[tuple(pair)] = ver
+
+    def trail(self, report_id):
+        return json.loads(self.edits.get(report_id, "[]"))
+
+    @staticmethod
+    def confirmation(version, reasons):
+        if version and reasons and all(reason in version.confirmed for reason in reasons):
+            return " ".join(reasons)
+        return ""
 
     def new(self, name, fingerprint, modified, trip, old=None):
         uid = uuid4().hex
@@ -327,6 +402,11 @@ class Versions:
                                 AND reason IN ('missing_qc','source_has_no_qc','missing_source','unverified_source')""",
                     (alias,),
                 )
+        if self.new_edit:
+            conn.execute("""CREATE TABLE IF NOT EXISTS _tdr_edits(
+                report_id TEXT PRIMARY KEY, previous_id TEXT, saved TEXT NOT NULL,
+                changes TEXT NOT NULL)""")
+            conn.execute("INSERT INTO _tdr_edits VALUES (?,?,?,?)", self.new_edit)
         for ver in self.archive:
             ver.save(conn, False)
         for ver in self.added.values():
@@ -336,6 +416,11 @@ class Versions:
         """Decide a complete group at once, independently of scan order."""
         batches = defaultdict(list)
         for version, path, worker in candidates:
+            edited = self.protected_pairs.get(version.trip[:2])
+            if edited:
+                skip(path, f"Cần đối chiếu với {edited.alias}. {EDIT_CONFLICT} "
+                     "Giữ nguyên bản sửa, chưa nhập Excel này.", needs_review=True)
+                continue
             batches[version.trip[:2]].append((version, path, worker))
         for pair, items in batches.items():
             existing = [v for v in self.live.values() if v.trip[:2] == pair]
@@ -368,6 +453,7 @@ class Versions:
                         for book, (frame, _, _) in worker._report_frames().items()
                     }
                 )
+                item.web_detail = worker.all_vessel_dfs[0].attrs.get("web_detail")
                 self.archive.append(item)
                 skip(path, f"Bản cũ hơn {newest.source_name}. Giữ ngoài số liệu đang dùng.")
             if newest is old:
@@ -393,6 +479,26 @@ class Versions:
                 for name in notes:
                     notes[name] += f" {alias}: {message}"
         frame[STATUS] = frame["Filename"].map(notes)
+        stored = dict(self.edits)
+        if self.new_edit:
+            stored[self.new_edit[0]] = self.new_edit[-1]
+        revisions, details = {}, {}
+        for alias, version in {**self.live, **self.added}.items():
+            trail = json.loads(stored.get(version.report_id, "[]"))
+            original, edited, labels = {}, {}, {}
+            for change in trail:
+                for cell, value in change["after"].items():
+                    original.setdefault(cell, change["before"][cell])
+                    edited[cell] = value
+                labels.update(change.get("labels", {}))
+            if edited:
+                revisions[alias] = "Sửa tay · " + ", ".join(edited)
+                details[alias] = trail[-1]["saved"] + " · " + "; ".join(
+                    f"{cell} {labels.get(cell, '')}: {original[cell] or '(trống)'} → {value or '(trống)'}"
+                    for cell, value in edited.items()
+                )
+        frame[REVISION] = frame["Filename"].map(revisions).fillna("")
+        frame[REVISION_DETAIL] = frame["Filename"].map(details).fillna("")
 
     def choices(self):
         groups = defaultdict(list)
@@ -419,9 +525,11 @@ class Versions:
             )
         return result
 
-    def restore(self, report_id):
+    def restore(self, report_id, *, previous_of=None):
         """Select one archived revision explicitly. Never let Watch roll it back."""
-        archived = self.retired[report_id]
+        archived = self.retired.get(report_id)
+        if not archived:
+            raise ValueError("Không tìm thấy bản đã lưu để khôi phục.")
         with closing(_connect(self.root)) as conn:
             archived.payload = conn.execute(
                 "SELECT payload FROM _tdr_versions WHERE report_id=? AND active=0", (report_id,)
@@ -431,10 +539,19 @@ class Versions:
         if len(summary) != 1:
             raise ValueError("Bản lưu không có đúng một dòng tàu.")
         archived.trip = voyage(summary.iloc[0])
-        matches = [v for v in self.live.values() if v.trip == archived.trip]
+        if previous_of:
+            matches = [v for v in self.live.values() if v.report_id == previous_of]
+            if self.edit_parents.get(previous_of) != report_id:
+                raise ValueError("Bản đang dùng đã đổi. Hãy mở lại lịch sử sửa.")
+        else:
+            matches = [v for v in self.live.values() if v.trip == archived.trip]
         if len(matches) != 1 or not all(archived.trip):
             raise ValueError("Không xác định duy nhất chuyến cần lấy lại.")
         old = matches[0]
+        protected = self.protected_pairs.get(archived.trip[:2])
+        if previous_of and ((protected and protected is not old) or
+                            any(v is not old and v.trip[:2] == archived.trip[:2] for v in self.live.values())):
+            raise ValueError("Chuyến của bản đã lưu đang có báo cáo khác. Cần đối chiếu trước khi lấy lại.")
         alias = self.new(archived.source_name, archived.sha256, archived.modified, archived.trip, old).alias
         archived.alias = alias
         for frame in frames.values():

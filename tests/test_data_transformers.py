@@ -54,7 +54,8 @@ class TestVesselTransformerCalculateKPIs:
         base = self._base()
         base["Break Dis (hrs)"] = 20.0
         info = VesselTransformer.calculate_kpis(base)
-        assert info["Net Working (hrs)"] >= 0.0
+        assert info["Net Working (hrs)"] is None
+        assert info["Break Check"]
 
     def test_vessel_moves_net_hour(self):
         info = VesselTransformer.calculate_kpis(self._base())
@@ -82,7 +83,7 @@ class TestVesselTransformerCalculateKPIs:
         base["Net Working (hrs)"] = 0.0
         base["Portstay (hrs)"] = 0.0
         info = VesselTransformer.calculate_kpis(base)
-        assert info["Vessel Moves/Net Hour"] == 0.0
+        assert info["Vessel Moves/Net Hour"] is None
         assert info["Vessel Moves/Gross Hour"] == 0.0
 
 

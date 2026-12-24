@@ -124,3 +124,101 @@ def test_partial_filename_metadata_does_not_fall_back_to_ambiguous_voyage():
     qc = pd.DataFrame([{"Vessel Name": "Ship", "Voyage": "001", "Total Conts": 100}])
     assert dash._sum_qc(qc, "Ship", "001", "Total Conts", "known.xlsx") == 0
     assert dash._sum_qc(qc, "Ship", "001", "Total Conts") == 100
+
+
+def test_bad_hours_excluded_from_net_and_legacy_kpi(monkeypatch):
+    import asyncio
+    import api
+
+    frame = pd.DataFrame([
+        {"Filename": "a", "Operator": "A", "Net Working (hrs)": 5, "Gross Working (hrs)": 6,
+         "Break time (hrs)": 1, "Grand Total Conts": 250, "Vessel Moves/Net Hour": 50},
+        {"Filename": "b", "Operator": "A", "Net Working (hrs)": 106, "Gross Working (hrs)": 6,
+         "Break time (hrs)": -100, "Grand Total Conts": 20, "Vessel Moves/Net Hour": 0},
+        {"Filename": "c", "Operator": "B", "Net Working (hrs)": None, "Gross Working (hrs)": 6,
+         "Break Check": "Check", "Grand Total Conts": 30, "Vessel Moves/Net Hour": None},
+    ])
+    clean = dash._mask_bad_net(frame)
+    assert clean["Net Working (hrs)"].isna().tolist() == [False, True, True]
+    assert clean["Vessel Moves/Net Hour"].isna().tolist() == [False, True, True]
+    assert clean.loc[1, "Break Check"] and clean.loc[2, "Break Check"] == "Check"
+    assert dash._build_operators(clean)[0]["nmh"] == 50
+    monkeypatch.setattr(api, "_load_table_df", lambda *args: frame.copy())
+    monkeypatch.setattr(api, "_history_warnings", lambda: [])
+    result = asyncio.run(api.get_kpi_summary(45))
+    assert result["total_vessels"] == 3 and result["eligible_vessels"] == 1
+    assert result["avg_net_moves_h"] == 50 and result["below_kpi"] == 0
+    assert result["kpi_achievement_rate"] == 100
+    operators = asyncio.run(api.get_operator_performance())
+    assert [item["net_moves_h_mean"] for item in operators] == [50, None]
+    frame = frame.iloc[1:]
+    result = asyncio.run(api.get_kpi_summary(45))
+    assert result["avg_net_moves_h"] is None and result["kpi_achievement_rate"] is None
+
+
+def test_dashboard_shows_checks_by_file_and_keeps_null():
+    import config
+
+    vessels = pd.DataFrame([
+        {"Filename": f, "Vessel Name": "Ship", "Voyage": "1", "ATB": "2026-01-01",
+         config.FORMULA_VERSION_COL: version}
+        for f, version in [("a", None), ("b", config.FORMULA_VERSION)]
+    ])
+    qc = pd.DataFrame([{"Filename": "a", "QC Check": "Check"}] * 2)
+    result = dash._build_vessels(vessels, qc)
+    assert [(v["oldFormula"], v["qcCheck"]) for v in result] == [(True, "Check"), (False, "")]
+    assert result[0]["net"] is None and result[0]["nmph"] is None
+    assert [row["qcMissing"] for row in result] == [False, True]
+
+
+def test_dashboard_stop_block_overrides_reason_code():
+    rows = pd.DataFrame([
+        {"Filename": "x", "Error Code": "m", "Stop Category": "Stop - 1",
+         "Error Type": "Non-Terminal Convenience"},
+        {"Filename": "x", "Stop Category": "Stop - 3"},
+    ])
+    delays = dash._build_delays(rows)
+    assert [r["type"] for r in delays] == ["Terminal Convenience", "Other/Force Majeure"]
+    assert delays[1]["code"] == ""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required")
+def test_dashboard_net_card_and_review_banner():
+    script = (Path(__file__).resolve().parents[1] / "assets/dashboard.js").read_text(encoding="utf-8")
+    compute = script[script.index("  const kpi = useMemo"):script.index("  const activeFiltersCount")]
+    banner = script[script.index("function ReportChecks("):script.index("function MobilePages(")]
+    js = """
+    const vessels = [{net: 2, nmph: 50}, {net: null, nmph: null, oldFormula: true, qcCheck: "Check"}];
+    const useMemo = fn => fn(), delays = [], kt = 45, sp = {}, reportDate = "";
+    const React = {createElement: (...args) => args};
+    """ + compute + banner + """
+    console.log(JSON.stringify([kpi, ReportChecks({vessels})]));
+    """
+    result = json.loads(subprocess.check_output(["node", "-"], input=js, encoding="utf-8"))
+    kpi, warning = result
+    assert kpi["avgNet"] == 2 and kpi["avgNmph"] == 50
+    assert kpi["above"] == kpi["eligibleCount"] == 1
+    assert "1 chuyến tính theo cách cũ" in str(warning)
+    assert "1 chuyến chưa tính vào năng suất QC" in str(warning)
+
+
+def test_market_from_saved_wide_report_counts_movements_only():
+    rows = pd.DataFrame([
+        {"Vessel Name": "Demo", "Voyage": "01", "OperationType": operation,
+         "Total Conts": full + empty, "Full_20": full, "Empty_40": empty}
+        for operation, full, empty in [
+            ("Discharge", 11000, 1000), ("Load", 20000, 4000),
+            ("Shifting Dis", 20, 3), ("Shifting Load", 29, 1),
+            ("  GRAND   TOTAL ", 31049, 5004), ("Total Dis", 11000, 1000),
+            ("Total Load", 20000, 4000),
+        ]
+    ])
+    before = rows.copy()
+    for _ in range(2):
+        result = dash._build_market_stats(pd.DataFrame(), rows)
+        assert [r["OperationType"] for r in result] == rows["OperationType"][:4].tolist()
+        assert [sum(r[k] for r in result) for k in ("Total Conts", "Full", "Empty", "s20", "s40")] == [
+            36053, 31049, 5004, 31049, 5004
+        ]
+    pd.testing.assert_frame_equal(before, rows)
+    assert dash._build_market_stats(pd.DataFrame(), rows.iloc[4:]) == []

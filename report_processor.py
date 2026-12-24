@@ -12,8 +12,11 @@ from datetime import (
 import time as time_module  # Use 'time_module' to avoid naming conflict with datetime.time
 from typing import Dict, List, Optional, Any
 
+from utils.report_review import review_reasons
 from utils.output_store import OutputBusyError, check_history, digest, output_lock, stage_outputs
-from utils.report_versions import Versions, backfill, history_warnings, saved_at, voyage
+from utils.report_versions import (
+    Versions, backfill, formula_notice, history_warnings, outdated_count, saved_at, voyage,
+)
 from utils.source_history import matches_legacy, read_legacy_rows
 
 try:
@@ -21,7 +24,8 @@ try:
     from data_extractors import DataExtractor
     from utils.excel_handler import append_df_to_excel
     from utils.file_utils import backup_file
-    from data_schema import normalize_qc_name as _normalize_qc_name
+    from utils.qc_times import build_qc, crane_key
+    from utils.dashboard_detail import make_detail
     from data_transformers import VesselTransformer
 except ImportError as e:
     logging.error(f"Import error in report_processor.py: {e}")
@@ -68,6 +72,8 @@ class ReportProcessor:
         self.last_processing_error: Optional[str] = None
         self.retryable_input = False
         self.source_hashes: dict[str, str] = {}
+        self.review_issues = []
+        self.review_identity = ("", "")
         self.versions = None
         self.backfilled = {}
 
@@ -77,15 +83,18 @@ class ReportProcessor:
         self.data_excel_dir.mkdir(parents=True, exist_ok=True)
         self.data_csv_dir.mkdir(parents=True, exist_ok=True)
 
-    def _process_single_file(self, filepath: Path) -> bool:
+    def _process_single_file(self, filepath: Path, *, workbook=None) -> bool:
         logging.info(
             f"=== Processing file: {filepath.name} (called from ReportProcessor) ==="
         )
         self.last_processing_error = None
+        self.review_identity = ("", "")
         wb = None
         try:
             # Use the workbook content, including OOXML saved with an .xls suffix.
-            if filepath.suffix.lower() == ".xls":
+            if workbook is not None:
+                wb = workbook
+            elif filepath.suffix.lower() == ".xls":
                 with filepath.open("rb") as stream:
                     if stream.read(4) != bytes.fromhex("504b0304"):
                         self.last_processing_error = "Legacy XLS format. Save as XLSX before importing."
@@ -99,6 +108,7 @@ class ReportProcessor:
 
             # --- BƯỚC 1: TRÍCH XUẤT TẤT CẢ DỮ LIỆU THÔ ---
             vessel_info: Dict[str, Any] = extractor.extract_vessel_info()
+            self.review_identity = tuple(str(vessel_info.get(k) or "") for k in ("Vessel Name", "Voyage"))
             is_valid, validation_warnings = VesselTransformer.validate_vessel_info(
                 vessel_info
             )
@@ -116,6 +126,9 @@ class ReportProcessor:
                 return False
 
             initial_qc_list: List[Dict[str, Any]] = extractor.extract_qc_productivity()
+            self.review_issues = review_reasons(
+                vessel_info, initial_qc_list, getattr(extractor, "source_vessel_name", vessel_info.get("Vessel Name"))
+            )
             delay_list_detailed: List[Dict[str, Any]] = extractor.extract_delay_details(
                 extractor.reference_date_for_events
             )
@@ -125,79 +138,52 @@ class ReportProcessor:
 
             # --- BƯỚC 2: TÍNH TOÁN CHO VESSEL SUMMARY ---
             vessel_info = VesselTransformer.calculate_kpis(vessel_info)
+            vessel_info[config.FORMULA_VERSION_COL] = config.FORMULA_VERSION
 
             self.all_vessel_dfs.append(pd.DataFrame([vessel_info]))
 
             # --- BƯỚC 3: TẠO CÁC DATAFRAME CHI TIẾT ---
             df_qc = pd.DataFrame(initial_qc_list)
 
-            # Tạo qc_productivity_df (dùng delay từ bảng productivity) - Giữ nguyên
+            rows, stops = build_qc(initial_qc_list, delay_list_detailed, ws, vessel_info)
+            self.all_vessel_dfs[-1].attrs["web_detail"] = make_detail(extractor, rows, stops, delay_list_detailed)
             if not df_qc.empty:
-                qc_productivity_df = df_qc.copy()
-                qc_productivity_df["Net working (hrs)"] = qc_productivity_df.apply(
-                    lambda row: round(
-                        max(
-                            0,
-                            row.get("Gross working (hrs)", 0.0)
-                            - row.get("Delay times (hrs)", 0.0),
-                        ),
-                        2,
-                    ),
-                    axis=1,
-                )
-                # Use "Net moves/h" to match QC_COLS_OUTPUT_ORDER in config
-                qc_productivity_df["Net moves/h"] = qc_productivity_df.apply(
-                    lambda row: round(row["Total Conts"] / row["Net working (hrs)"], 1)
-                    if row["Net working (hrs)"] > 0
-                    else 0.0,
-                    axis=1,
-                )
-                self.all_qc_dfs.append(qc_productivity_df)
-
-            # <<< LOGIC MỚI VÀ ĐÃ SỬA LỖI: Tạo qc_operator_df >>>
-            if not df_qc.empty:
-                qc_operator_df = df_qc.copy()
-                qc_operator_df["ATB"] = vessel_info.get("ATB")
-                qc_operator_df["ATD"] = vessel_info.get("ATD")
-
-                # 1. Chuyển danh sách delay chi tiết thành DataFrame
-                delay_details_df = pd.DataFrame(delay_list_detailed)
-
-                # 2. Tính tổng delay cho mỗi QC từ bảng chi tiết
-                qc_actual_delays = pd.Series(dtype=float)
-                if not delay_details_df.empty:
-                    # <<< SỬA LỖI: Chuẩn hóa tên QC trước khi groupby >>>
-                    delay_details_df["QC_No_Normalized"] = delay_details_df[
-                        "QC No."
-                    ].apply(_normalize_qc_name)
-                    qc_actual_delays = delay_details_df.groupby("QC_No_Normalized")[
-                        "Duration (hrs)"
-                    ].sum()
-
-                # 3. Áp dụng tổng delay này vào bảng QC Operator
-                def calculate_operator_qc_metrics(row):
-                    # <<< SỬA LỖI: Chuẩn hóa tên QC trước khi tra cứu >>>
-                    qc_no_normalized = _normalize_qc_name(row["QC No."])
-                    actual_delay = qc_actual_delays.get(qc_no_normalized, 0.0)
-
-                    # Đổi tên cột thành "Total Stop Time (hrs)"
-                    row["Total Stop Time (hrs)"] = actual_delay
-                    row["Net working (hrs)"] = round(
-                        max(0, row.get("Gross working (hrs)", 0.0) - actual_delay), 2
-                    )
-
-                    if row["Net working (hrs)"] > 0 and row.get("Total Conts", 0) > 0:
-                        row["Net moves/h"] = round(
-                            row["Total Conts"] / row["Net working (hrs)"], 1
-                        )
-                    else:
-                        row["Net moves/h"] = 0.0
-                    return row
-
-                df_qc_operator_final = qc_operator_df.apply(
-                    calculate_operator_qc_metrics, axis=1
-                )
-                self.all_qc_operator_dfs.append(df_qc_operator_final)
+                # Port excludes Stop 2 and 3. Crane operation excludes all three.
+                # Preserve the original workbook's Delay times for reconciliation.
+                by_crane = {x["crane"]: x for x in rows}
+                metrics = [by_crane[crane_key(q["QC No."])] for q in initial_qc_list]
+                # Compare the same complete voyages for both Net rates.
+                incomplete = any(x["review"] for x in rows)
+                unmatched = any(d["crane"] not in by_crane for d in stops)
+                caution = ("Có giờ ngưng chưa ghép được với cẩu." if unmatched else
+                           "Cẩu khác trong chuyến cần đối chiếu." if incomplete else "")
+                df_qc["QC Check"] = [x["review"] or caution for x in metrics]
+                df_qc["Gross working (hrs)"] = [
+                    q.get("Gross working (hrs)") if x["review"] else x["gross"]
+                    for q, x in zip(initial_qc_list, metrics)
+                ]
+                df_qc["Excluded (hrs)"] = [x["excluded"] for x in metrics]
+                df_qc["Net working (hrs)"] = [x["net"] for x in metrics]
+                df_qc["Net moves/h"] = [
+                    round(x["conts"] / x["net"], 1) if x["net"] else None for x in metrics
+                ]
+                secondary = df_qc.copy()
+                secondary["ATB"] = vessel_info.get("ATB")
+                secondary["ATD"] = vessel_info.get("ATD")
+                secondary["Total Stop Time (hrs)"] = [x["allStopped"] for x in metrics]
+                secondary["Net working (hrs)"] = [x["driving"] for x in metrics]
+                secondary["Net moves/h"] = [
+                    round(x["conts"] / x["driving"], 1) if x["driving"] else None for x in metrics
+                ]
+                # Excel serializes recurring hour fractions differently from
+                # SQLite. Round only at publication, keeping sub-second accuracy.
+                for frame in (df_qc, secondary):
+                    for column in ("Gross working (hrs)", "Net working (hrs)",
+                                   "Excluded (hrs)", "Total Stop Time (hrs)"):
+                        if column in frame:
+                            frame[column] = pd.to_numeric(frame[column]).round(10)
+                self.all_qc_dfs.append(df_qc)
+                self.all_qc_operator_dfs.append(secondary)
 
             self.all_delay_dfs.append(pd.DataFrame(delay_list_detailed))
             self.all_container_long_dfs.append(pd.DataFrame(container_list_long))
@@ -516,6 +502,7 @@ class ReportProcessor:
             "Total Conts",
             "Gross moves/h",
             "Net moves/h",
+            "QC Check",
         ]
         # Đổi tên cột "Delay times (hrs)" thành "Total Stop Time (hrs)"
         df_qc_operator_new = df_qc_operator_new.drop(
@@ -672,13 +659,17 @@ class ReportProcessor:
                 staged._publish_reports(mapping)
             return versions.messages
 
-    def restore_report(self, report_id):
+    def restore_report(self, report_id, *, previous_of=None):
         """Explicit restore, never invoked by an ordinary import or by Watch."""
         with output_lock(self.output_dir):
             _, hashes = check_history(self.output_dir)
             staged = ReportProcessor(output_dir=self.output_dir)
             staged.versions = Versions(self.output_dir, hashes)
-            frames = staged.versions.restore(report_id)
+            if previous_of:
+                report_id = staged.versions.edit_parents.get(previous_of)
+                if not report_id:
+                    raise ValueError("Lần sửa này chưa có bản hợp lệ trước đó để lấy lại.")
+            frames = staged.versions.restore(report_id, previous_of=previous_of)
             for ver in staged.versions.added.values():
                 if ver.sha256:
                     staged.source_hashes[ver.alias] = ver.sha256
@@ -707,7 +698,7 @@ class ReportProcessor:
         update_status_callback=None,
         update_progress_callback=None,
         overwrite: bool = False,
-        *, max_workers: int = 1,
+        *, max_workers: int = 1, confirm_review=None, rejected_inputs=None, approval=None,
     ) -> dict:
         # Acquire lock to prevent concurrent processing runs from corrupting shared state
         if not self._processing_lock.acquire(blocking=False):
@@ -728,7 +719,7 @@ class ReportProcessor:
                 with (ThreadPoolExecutor(max_workers) if max_workers > 1 else nullcontext()) as pool:
                     return self._process_tdr_files_internal(
                         input_file_paths, update_status_callback, update_progress_callback,
-                        overwrite, existing, hashes, pool,
+                        overwrite, existing, hashes, pool, confirm_review, rejected_inputs, approval,
                     )
         except Exception as exc:
             if not isinstance(exc, (OutputBusyError, PermissionError)):
@@ -755,7 +746,11 @@ class ReportProcessor:
         existing_filenames=None,
         hashes=None,
         pool=None,
+        confirm_review=None,
+        rejected_inputs=None, approval=None,
     ) -> dict:
+        from utils.corrections import _workbook, ignored_sources, remember_import
+
         start_total_time = time_module.perf_counter()
         self.all_vessel_dfs.clear()
         self.all_qc_dfs.clear()
@@ -775,7 +770,16 @@ class ReportProcessor:
         if update_progress_callback:
             update_progress_callback(0, total_files)
 
+        scanned = {}
+        rejected = {}
+        identities = {}
+        date_questions = []
+
         def skip(path, reason, **details):
+            if not details.get("duplicate_of") and not reason.startswith((
+                "Không đổi.", "Đã được xử lý", "Bản đã lưu trong lịch sử", "Bản cũ hơn",
+            )):
+                rejected[path] = reason
             self.skipped_files_count += 1
             self.skipped_files_log.append({
                 "filename": path.name, "reason": reason,
@@ -797,9 +801,11 @@ class ReportProcessor:
         verify = {p.name for p in input_file_paths if p.name in legacy}
         history = read_legacy_rows(self.output_dir, verify) if verify else {}
         known = {value: name for name, value in sorted(hashes.items())}
+        ignored = ignored_sources(self.output_dir)
         retired = {v.sha256: v for v in versions.retired.values() if v.sha256}
         ordered = sorted(input_file_paths, key=lambda p: (p.name not in legacy, p.name not in existing_filenames))
         incoming = []
+        published = {}
         seen = {}
         tasks = {}
         if pool:
@@ -808,6 +814,13 @@ class ReportProcessor:
                     tasks[idx] = pool.submit(self._parse_isolated, path)
 
         def accept(report, worker):
+            detail = worker.all_vessel_dfs[0]
+            report.web_detail = detail.attrs.get("web_detail")
+            published[report.alias] = dict(
+                report_id=report.report_id, filename=report.alias,
+                vessel=str(detail.iloc[0].get("Vessel Name") or ""),
+                voyage=str(detail.iloc[0].get("Voyage") or ""),
+            )
             for dest, group in zip(self._groups(), worker._groups()):
                 for frame in group:
                     if not frame.empty:
@@ -829,14 +842,29 @@ class ReportProcessor:
             except OSError as exc:
                 skip(path, str(exc), retryable=isinstance(exc, PermissionError))
                 continue
+            scanned[path] = fingerprint
             previous = known.get(fingerprint)
-            same = previous and versions.live[previous].source_name == name
-            if fingerprint in seen or (previous and not (overwrite and same)) or fingerprint in retired:
+            current = versions.live.get(previous)
+            trail = versions.trail(current.report_id) if current else []
+            refresh = previous in versions.outdated and name not in legacy
+            if not previous and fingerprint in ignored:
+                skip(path, "Đã được xử lý: đã chọn giữ báo cáo đang dùng.")
+                continue
+            if trail and not refresh:
+                # Watch and a forced replay of the unedited source must not
+                # silently discard a correction committed in the application.
+                skip(path, "Không đổi. Đã giữ bản sửa trong ứng dụng.", duplicate_of=previous)
+                continue
+            same = current and current.source_name == name
+            # Same content, old calculation: recompute in place under the
+            # existing alias and report id. Never promote an archived revision.
+            if (fingerprint in seen or (previous and not refresh and not (overwrite and same))
+                    or (not previous and fingerprint in retired)):
                 if not unchanged(path, fingerprint):
                     skip(path, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
                 elif fingerprint in seen:
                     other = seen[fingerprint]
-                    skip(path, f"Trùng nội dung với {other}. Chỉ tính một lần.", duplicate_of=other)
+                    skip(path, f"Không đổi. Trùng nội dung với {other}. Chỉ kiểm tra một lần.", duplicate_of=other)
                 elif same:
                     if not versions.live[previous].modified:
                         stamp = saved_at(path)
@@ -845,14 +873,23 @@ class ReportProcessor:
                             self.backfilled[previous] = versions.live[previous].modified = stamp
                     skip(path, "Đã được xử lý trước đó")
                 elif previous:
-                    skip(path, f"Trùng nội dung với {previous}. Chỉ tính một lần.", duplicate_of=previous)
+                    skip(path, f"Không đổi. Trùng nội dung với {previous}. Chỉ tính một lần.", duplicate_of=previous)
                 else:
                     skip(path, f"Bản đã lưu trong lịch sử của {retired[fingerprint].source_name}. Muốn lấy lại, dùng chức năng phục hồi riêng.")
                 continue
 
             if update_status_callback:
                 update_status_callback(f"Processing...: {name} ({idx+1}/{total_files})")
-            if parsed:
+            if trail:
+                worker = ReportProcessor(input_dir=self.input_dir, output_dir=self.output_dir)
+                try:
+                    with _workbook(path, fingerprint, trail) as book:
+                        success = worker._process_single_file(path, workbook=book)
+                except (ValueError, OSError) as exc:
+                    worker.last_processing_error = str(exc)
+                    worker.retryable_input = isinstance(exc, PermissionError)
+                    success = False
+            elif parsed:
                 worker, success, fingerprint = parsed
             else:
                 # Keep the single-file parser on this instance for local hooks.
@@ -860,12 +897,16 @@ class ReportProcessor:
                 sizes = [len(group) for group in self._groups()]
                 self.retryable_input = False
                 self.last_processing_error = None
+                self.review_issues = []
                 success = self._process_single_file(path)
+                worker.review_issues = self.review_issues
+                worker.review_identity = self.review_identity
                 worker.retryable_input = self.retryable_input
                 worker.last_processing_error = self.last_processing_error
                 for src, dest, size in zip(self._groups(), worker._groups(), sizes):
                     dest.extend(src[size:])
                     del src[size:]
+            identities[path] = worker.review_identity
             modified = saved_at(path) if success else None
             if success and fingerprint and not unchanged(path, fingerprint):
                 skip(path, "Tệp thay đổi trong lúc đọc. Hãy thử lại.", retryable=True)
@@ -892,10 +933,27 @@ class ReportProcessor:
                     reason = "Nội dung đã thay đổi. " + reason
                 skip(path, reason, retryable=worker.retryable_input)
                 continue
+            if worker.review_issues:
+                reason = " ".join(worker.review_issues)
+                confirmed = Versions.confirmation(current, worker.review_issues) if trail else ""
+                if not confirmed and not (fingerprint and approval == (path, fingerprint)) and (
+                        not fingerprint or not confirm_review or not confirm_review(path, reason)):
+                    if fingerprint:
+                        date_questions.append((path, fingerprint, reason))
+                    if fingerprint:
+                        seen[fingerprint] = name
+                    skip(path, "Chưa tính vào số liệu. " + reason +
+                         " Sửa Excel rồi nhập lại hoặc chọn tệp trong ứng dụng để xác nhận.",
+                         needs_review=True)
+                    continue
+                if not unchanged(path, fingerprint):
+                    skip(path, "Tệp đã đổi sau khi kiểm tra. Hãy nhập lại.", retryable=True)
+                    continue
+                worker.all_vessel_dfs[0]["Review Confirmed"] = reason
             trip = voyage(worker.all_vessel_dfs[0].iloc[0])
             if fingerprint:
                 seen[fingerprint] = name
-            if same:
+            if same or refresh:
                 current = versions.live[previous]
                 if current.trip != trip:
                     skip(path, "Bộ đọc xác định chuyến khác trước. Cần đối chiếu.")
@@ -910,6 +968,7 @@ class ReportProcessor:
             # A newer revision in this batch supersedes a same-byte reprocess.
             for alias in [k for k, v in versions.removed.items() if v.trip == report.trip and k in self.source_hashes]:
                 self.source_hashes.pop(alias)
+                published.pop(alias, None)
                 for group in self._groups():
                     group[:] = [f for f in group if f.empty or f.iloc[0]["Filename"] != alias]
                 if alias != report.alias:
@@ -922,12 +981,27 @@ class ReportProcessor:
             result_message = self._aggregate_and_save_data()
             if versions.messages:
                 result_message += "\n" + "\n".join(versions.messages)
+            remaining = None
             try:
+                remaining = outdated_count(self.output_dir)
+                if remaining:
+                    result_message += "\n" + formula_notice(remaining)
                 coverage = history_warnings(self.output_dir)
             except (sqlite3.Error, OSError):
                 coverage = [{"filename": "", "reason": "Chưa xác minh đủ chi tiết."}]
             if coverage:
                 result_message += "\nTổng tạm tính. Cần đối chiếu " + ", ".join(dict.fromkeys(c["filename"] for c in coverage))
+            previous_ids = {v.report_id for v in versions.live.values()}
+            published_ids = [v.report_id for v in versions.added.values()]
+            review_count, review_error = remember_import(
+                self.output_dir, scanned, {**(rejected_inputs or {}), **rejected}, identities,
+                reports=published_ids, new_reports=[uid for uid in published_ids if uid not in previous_ids],
+                skipped=self.skipped_files_count + len(rejected_inputs or {}),
+            )
+            if review_error:
+                result_message += "\n" + review_error
+            elif review_count:
+                result_message += f"\nCó {review_count} tệp cần kiểm tra. Mở Cần kiểm tra để xem và sửa."
             end_total_time = time_module.perf_counter()
             time_taken = end_total_time - start_total_time
 
@@ -937,10 +1011,15 @@ class ReportProcessor:
 
             return {
                 "message": result_message,
+                "review_count": review_count,
+                "review_error": review_error,
                 "replacements": versions.messages,
                 "data_warnings": coverage,
+                "outdated_count": remaining,
                 "time_taken": time_taken,
                 "processed_count": self.processed_files_count,
+                "reports": list(published.values()),
+                "date_questions": date_questions,
                 "skipped_count": self.skipped_files_count,
                 "skipped_details": self.skipped_files_log.copy(),
             }

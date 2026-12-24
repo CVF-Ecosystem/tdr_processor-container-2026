@@ -7,6 +7,8 @@ datas = [
     ('dashboard.html', '.'),
     ('locales.json', '.'),
     ('assets', 'assets'),
+    ('desktop_ui/logo.png', 'desktop_ui'),
+    ('dashboard_web', 'dashboard_web'),
     ('tdr_dashboard.pbix', '.'),
 ]
 datas += collect_data_files('tkinterdnd2')

@@ -8,6 +8,7 @@ from fastapi import HTTPException
 import api
 import dashboard_api
 from tests.test_batch_accounting import workbook
+from utils.report_versions import NO_QC, REVIEW, issue_note
 
 
 def test_dashboard_warnings_refresh_on_cached_response(tmp_path, monkeypatch):
@@ -15,12 +16,26 @@ def test_dashboard_warnings_refresh_on_cached_response(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard_api, "DB_PATH", tmp_path / "tdr_master.db")
     monkeypatch.setattr(dashboard_api, "CSV_DIR", tmp_path / "data_csv")
     monkeypatch.setattr(dashboard_api, "_API_CACHE", {"data": None, "version": None, "timestamp": 0})
-    warnings = [{"filename": "missing.xlsx", "reason": "missing QC", "report_id": "id"}]
+    warnings = [{"filename": "missing.xlsx", "reason": issue_note("missing_source"), "report_id": "id"}]
     monkeypatch.setattr(dashboard_api, "history_warnings", lambda root: list(warnings))
     client = dashboard_api.app.test_client()
     first = client.get("/api/data").get_json()
     assert first["dataWarnings"] == warnings
     assert first["meta"]["totalsProvisional"] is True
+    warnings[:] = [
+        {"filename": "a.xlsx", "reason": NO_QC, "report_id": "a"},
+        {"filename": "b.xlsx", "reason": issue_note("source_has_no_qc"), "report_id": "b"},
+    ]
+    qc_only = client.get("/api/data").get_json()
+    assert qc_only["dataWarnings"] == warnings
+    assert qc_only["meta"]["totalsProvisional"] is False
+
+    # The same file can lack QC and also have an unresolved voyage revision.
+    warnings[1] = dict(warnings[1], reason=f"{NO_QC} {REVIEW}")
+    mixed = client.get("/api/data").get_json()
+    assert mixed["dataWarnings"] == warnings
+    assert mixed["meta"]["totalsProvisional"] is True
+
     warnings.clear()
     second = client.get("/api/data").get_json()
     assert second["dataWarnings"] == []

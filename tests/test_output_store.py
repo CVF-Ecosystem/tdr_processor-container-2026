@@ -152,7 +152,7 @@ def test_desktop_write_open_and_dashboard_share_root(batch, tmp_path, monkeypatc
 
     _, files = batch
     base = tmp_path / "desktop"
-    app = Mock(output_dir=base)
+    app = Mock(output_dir=base, _dashboard=None, _dashboard_poll=None)
     app.after.side_effect = lambda delay, func, *args: func(*args)
     dialogs = Mock()
     launch = Mock()

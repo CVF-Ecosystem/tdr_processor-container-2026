@@ -26,13 +26,20 @@ from pathlib import Path
 import pandas as pd
 from flask import Flask, jsonify, send_from_directory
 
-from config import APP_VERSION
+from config import APP_VERSION, FORMULA_VERSION, FORMULA_VERSION_COL, OP_GRAND_TOTAL, OP_TOTAL_DIS, OP_TOTAL_LOAD
+from utils.vessel_breaks import valid_net_series
+from utils.dashboard_calls import build_calls, read_only
+from utils.dashboard_process import READY_ENV, serve_desktop_dashboard
+from utils.corrections import INDEX
 from utils.output_store import PENDING, recover_pending
-from utils.report_versions import history_warnings
-from data_schema import find_tdr_datetime_issues, normalize_vessel_name
+from utils.report_versions import NO_QC, history_warnings, issue_note
+from utils.report_review import date_checks
+from data_schema import TDR_OPERATION_DATETIME_FIELDS, find_tdr_datetime_issues, normalize_vessel_name
 
 # ─── Config ──────────────────────────────────────────────────────────────────
 APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+# Match only standalone QC gaps. A combined note can also flag a duplicate voyage.
+_QC_ONLY_WARNINGS = {NO_QC, issue_note("source_has_no_qc")}
 WORK_DIR = Path(os.environ.get("TDR_WORKDIR", Path.cwd()))
 DB_PATH_RAW = os.environ.get("TDR_DB_PATH")
 DB_PATH = Path(DB_PATH_RAW) if DB_PATH_RAW else WORK_DIR / "outputs" / "tdr_master.db"
@@ -141,11 +148,7 @@ def _load_table(table: str) -> pd.DataFrame:
     """Load table from SQLite; fall back to CSV if needed."""
     if DB_PATH.exists():
         try:
-            # Opening the dashboard must not switch the published database to WAL.
-            uri = DB_PATH.resolve().as_uri() + "?mode=ro"
-            if not any(Path(str(DB_PATH) + suffix).exists() for suffix in ("-wal", "-journal")):
-                uri += "&immutable=1"
-            with closing(sqlite3.connect(uri, uri=True)) as con:
+            with closing(read_only(DB_PATH)) as con:
                 df = pd.read_sql(f"SELECT * FROM {table}", con)  # nosec B608 # noqa: S608
             if not df.empty:
                 return _normalize_vessel_columns(df)
@@ -173,6 +176,24 @@ def _normalize_vessel_columns(df: pd.DataFrame) -> pd.DataFrame:
     for column in vessel_columns:
         df[column] = df[column].map(normalize_vessel_name)
     return df
+
+
+def _parse_report_dates(frame):
+    # Read persisted ISO stamps once. Keep missing or malformed cells intact
+    # for the existing quality checks, including the original error value.
+    def parsed(value):
+        if isinstance(value, str) and len(value) >= 10 and value[4] == "-":
+            try:
+                return pd.Timestamp(datetime.fromisoformat(value))
+            except (ValueError, OverflowError):
+                pass
+        return value
+
+    result = frame.copy()
+    for col in ("Report Date", *TDR_OPERATION_DATETIME_FIELDS):
+        if col in frame:
+            result[col] = pd.Series((parsed(v) for v in frame[col]), index=frame.index, dtype=object)
+    return result
 
 
 def _filter_invalid_vessel_dates(
@@ -293,6 +314,20 @@ def _crane_key(row, cranes_map, name, voyage):
 
 
 # ─── Build helpers ────────────────────────────────────────────────────────────
+def _mask_bad_net(frame):
+    if frame.empty or "Net Working (hrs)" not in frame:
+        return frame
+    frame = frame.copy()
+    net = valid_net_series(frame)
+    invalid = net.isna() & frame["Net Working (hrs)"].notna()
+    if invalid.any():
+        frame.loc[invalid, "Break Check"] = "Kiểm tra giờ ngưng và giờ Gross. Chưa tính Net."
+    frame["Net Working (hrs)"] = net
+    if "Vessel Moves/Net Hour" in frame:
+        frame.loc[net.isna(), "Vessel Moves/Net Hour"] = None
+    return frame
+
+
 def _build_vessels(df_vessel: pd.DataFrame, df_qc: pd.DataFrame) -> list:
     if df_vessel.empty:
         return []
@@ -307,11 +342,30 @@ def _build_vessels(df_vessel: pd.DataFrame, df_qc: pd.DataFrame) -> list:
             qc_df.groupby("Filename" if "Filename" in qc_df.columns else ["Vessel Name", "Voyage"])["QC No."].nunique().to_dict()
         )
 
+    qc_files = set(df_qc["Filename"]) if "Filename" in df_qc else set()
+    totals = {}
+    if "Filename" in df_qc and "Filename" in df_vessel:
+        cols = [k for k in ("Discharge Conts", "Load Conts", "Shifting Conts") if k in df_qc]
+        if cols:
+            numeric = df_qc[cols].apply(pd.to_numeric, errors="coerce")
+            totals = numeric.groupby(df_qc["Filename"]).sum().to_dict("index")
+    qc_issues = {}
+    if "QC Check" in df_qc and "Filename" in df_qc:
+        for name, group in df_qc.groupby("Filename"):
+            checks = group["QC Check"].dropna().unique()
+            qc_issues[name] = " ".join(str(x) for x in checks if x)
     vessels = []
     for idx, (i, row) in enumerate(df_vessel.iterrows(), start=1):
         name = _safe(row.get("Vessel Name"), "Unknown")
         voyage = _safe(row.get("Voyage"), "—")
         voyage_str = str(voyage).strip()
+        filename = _safe(row.get("Filename"))
+
+        def quantity(column):
+            if filename is not None:
+                return _to_int(totals.get(filename, {}).get(column, 0))
+            return _to_int(_sum_qc(df_qc, name, voyage_str, column))
+
         atb_raw = _safe(row.get("ATB"))
         atd_raw = _safe(row.get("ATD"))
         status = "Berthed" if not atd_raw else "Completed"
@@ -326,15 +380,22 @@ def _build_vessels(df_vessel: pd.DataFrame, df_qc: pd.DataFrame) -> list:
                 "ata": _fmt_time(atb_raw),
                 "atd": _fmt_time(atd_raw),
                 "portstay": _safe(_to_float(row.get("Portstay (hrs)"))),
+                "dateChecks": [] if _safe(row.get("Review Confirmed")) else date_checks(row),
+                "breakCheck": _safe(row.get("Break Check"), ""),
+                "waitHours": _to_float(row.get("Wait (hrs)")),
+                "waitReason": _safe(row.get("Wait Reason"), ""),
                 "gross": _to_float(row.get("Gross Working (hrs)")),
-                "net": _to_float(row.get("Net Working (hrs)")),
+                "net": _to_float(row.get("Net Working (hrs)"), None),
+                "oldFormula": _safe(row.get(FORMULA_VERSION_COL)) != FORMULA_VERSION,
+                "qcMissing": bool(_safe(row.get("Filename"))) and _safe(row.get("Filename")) not in qc_files,
+                "qcCheck": qc_issues.get(_safe(row.get("Filename")), ""),
                 "cranes": cranes_map.get(_crane_key(row, cranes_map, name, voyage_str), 1),
                 "ci": _to_float(row.get("Vessel Moves/Portstay Hour")),
                 "gmph": _to_float(row.get("Vessel Moves/Gross Hour")),
-                "nmph": _to_float(row.get("Vessel Moves/Net Hour")),
-                "dis": _to_int(_sum_qc(df_qc, name, voyage_str, "Discharge Conts", _safe(row.get("Filename")))),
-                "load": _to_int(_sum_qc(df_qc, name, voyage_str, "Load Conts", _safe(row.get("Filename")))),
-                "shift": _to_int(_sum_qc(df_qc, name, voyage_str, "Shifting Conts", _safe(row.get("Filename")))),
+                "nmph": _to_float(row.get("Vessel Moves/Net Hour"), None),
+                "dis": quantity("Discharge Conts"),
+                "load": quantity("Load Conts"),
+                "shift": quantity("Shifting Conts"),
                 "conts": _to_int(row.get("Grand Total Conts")),
                 "teus": _to_int(row.get("Grand Total TEUs")),
                 "st": status,
@@ -349,6 +410,11 @@ def _build_qc_data(df: pd.DataFrame, delay_col: str) -> list:
     if df.empty:
         return result
 
+    precision = 8 if "QC Check" in df.columns else 2
+    if "QC Check" in df.columns:
+        df = df[df["QC Check"].fillna("").eq("")].copy()
+    if "Excluded (hrs)" in df.columns:
+        df[delay_col] = df["Excluded (hrs)"].fillna(df[delay_col])
     group_cols = ["QC No.", "Vessel Name"]
     if "Filename" in df.columns:
         group_cols.append("Filename")
@@ -382,9 +448,9 @@ def _build_qc_data(df: pd.DataFrame, delay_col: str) -> list:
                 "reportId": _report_id(row),
                 "qc": _safe(row.get("QC No."), "—"),
                 "vessel": _safe(row.get("Vessel Name"), "—"),
-                "gH": round(gH, 2),
-                "nH": round(nH, 2),
-                "dH": round(_to_float(row.get(delay_col)), 2),
+                "gH": round(gH, precision),
+                "nH": round(nH, precision),
+                "dH": round(_to_float(row.get(delay_col)), precision),
                 "dis": _to_int(row.get("Discharge Conts")),
                 "load": _to_int(row.get("Load Conts")),
                 "sh": _to_int(row.get("Shifting Conts")),
@@ -513,9 +579,15 @@ def _build_delays(df_delay: pd.DataFrame) -> list:
     if df_delay.empty:
         return result
     for idx, (i, row) in enumerate(df_delay.iterrows(), start=1):
-        code = _safe(row.get("Error Code"), "d")
-        raw_rmk = _safe(row.get("Remark"), "")
+        code = str(_safe(row.get("Error Code"), ""))
+        raw_rmk = str(_safe(row.get("Remark"), ""))
         stop_cat = _safe(row.get("Stop Category"), "")
+        # Responsibility follows the Stop group even if the reason code differs.
+        responsibility = {
+            "Stop - 1": "Terminal Convenience",
+            "Stop - 2": "Non-Terminal Convenience",
+            "Stop - 3": "Other/Force Majeure",
+        }.get(stop_cat, _safe(row.get("Error Type"), "Unknown"))
         # Remark is meaningless if it is identical to the error code (single letter)
         if raw_rmk and raw_rmk.strip() != code.strip():
             rmk = raw_rmk
@@ -533,7 +605,7 @@ def _build_delays(df_delay: pd.DataFrame) -> list:
                 "to": _fmt_time(row.get("To Time")) or "—",
                 "dur": _to_float(row.get("Duration (hrs)")),
                 "code": code,
-                "type": _safe(row.get("Error Type"), "Terminal Convenience"),
+                "type": responsibility,
                 "cat": stop_cat,
                 "rmk": rmk,
             }
@@ -579,7 +651,7 @@ def _build_sparklines(df_vessel: pd.DataFrame, df_delay: pd.DataFrame) -> dict:
     def _lst(df, col):
         if col not in df.columns:
             return [0] * 8
-        vals = df[col].fillna(0).tolist()
+        vals = df[col].dropna().tolist()
         vals = vals[-8:] if len(vals) >= 8 else [0] * (8 - len(vals)) + vals
         return [round(_to_float(v), 1) for v in vals]
 
@@ -605,6 +677,13 @@ def _build_sparklines(df_vessel: pd.DataFrame, df_delay: pd.DataFrame) -> dict:
 
 
 def _build_market_stats(df_vessel: pd.DataFrame, df_cont: pd.DataFrame) -> list:
+    if df_cont.empty:
+        return []
+
+    # Legacy wide reports also contain Excel totals. Only movements belong in the mix.
+    operation = df_cont["OperationType"].astype("string").str.replace(r"\s+", " ", regex=True).str.strip()
+    totals = {name.casefold() for name in (OP_GRAND_TOTAL, OP_TOTAL_DIS, OP_TOTAL_LOAD)}
+    df_cont = df_cont.loc[~operation.str.casefold().isin(totals)].copy()
     if df_cont.empty:
         return []
 
@@ -754,6 +833,12 @@ def index():
     return send_from_directory(APP_DIR, "dashboard.html")
 
 
+@app.route("/moi/", defaults={"fn": "index.html"})
+@app.route("/moi/<path:fn>")
+def new_dashboard(fn):
+    return send_from_directory(APP_DIR / "dashboard_web", fn)
+
+
 @app.route("/assets/<path:fn>")
 def assets(fn):
     return send_from_directory(APP_DIR / "assets", fn)
@@ -764,7 +849,7 @@ def _report_version():
     if (DB_PATH.parent / PENDING).exists() or (CSV_DIR.parent / PENDING).exists():
         return None
     versions = []
-    for path in (DB_PATH, *(CSV_DIR / name for name in sorted(set(_CSV_MAP.values())))):
+    for path in (DB_PATH, DB_PATH.parent / INDEX, *(CSV_DIR / name for name in sorted(set(_CSV_MAP.values())))):
         try:
             info = path.stat()
             versions.append((info.st_ino, info.st_mtime_ns, info.st_size))
@@ -857,11 +942,10 @@ def api_data():
         except Exception:
             app.logger.exception("Unable to inspect history warnings")
             return _reports_busy()
-        cached = dict(cache["data"], dataWarnings=warnings)
-        cached["meta"] = dict(cached["meta"], totalsProvisional=bool(warnings))
-        return jsonify(cached)
+        if warnings == cache["data"]["dataWarnings"] and version == _report_version():
+            return jsonify(dict(cache["data"], readAt=datetime.now().isoformat(timespec="seconds")))
 
-    df_vessel = _load_table("vessel_summary")
+    df_vessel = _parse_report_dates(_mask_bad_net(_load_table("vessel_summary")))
     df_vessel, date_quality_issues = _filter_invalid_vessel_dates(df_vessel)
     df_qc = _load_table("qc_productivity")
     df_qc_op = _load_table("qc_operator_productivity")
@@ -900,7 +984,13 @@ def api_data():
     except Exception:
         app.logger.exception("Unable to inspect history warnings")
         return _reports_busy()
+    try:
+        web = build_calls(DB_PATH, df_vessel, df_qc, df_delay, df_cont, warnings, date_quality_issues, _report_id)
+    except (OSError, sqlite3.Error, ValueError):
+        app.logger.warning("Cannot read the dashboard report generation")
+        return _reports_busy()
     data = {
+        **web,
         "vessels": vessels,
         "qc": qc_data,
         "qcOperator": qc_op_data,
@@ -923,18 +1013,18 @@ def api_data():
             "qcOperatorCount": len(qc_op_data),
             "delayCount": len(delays),
             "dataQualityIssueCount": len(date_quality_issues),
-            "totalsProvisional": bool(warnings),
+            "totalsProvisional": any(item["reason"] not in _QC_ONLY_WARNINGS for item in warnings),
         },
     }
 
     if version != _report_version():
         return _reports_busy()
-    _API_CACHE = {"data": data, "timestamp": now, "version": version}
+    _API_CACHE = {"data": data, "timestamp": time.time(), "version": version}
     return jsonify(data)
 
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
-if __name__ == "__main__":
+def run_server():
     if not _auth_disabled and not _api_token:
         raise RuntimeError(
             "[TDR Dashboard] TDR_API_TOKEN environment variable is not set. "
@@ -947,4 +1037,12 @@ if __name__ == "__main__":
         print(
             f"[INFO] CSV fallback {'available' if csv_found else 'NOT available — run TDR processing first'}"
         )
-    app.run(host=DASH_HOST, port=PORT, debug=False)  # nosec B104 — host set via env, Docker overrides to 0.0.0.0
+    desktop_token = os.environ.get(READY_ENV)
+    if desktop_token:
+        serve_desktop_dashboard(app, PORT, desktop_token)
+    else:
+        app.run(host=DASH_HOST, port=PORT, debug=False)  # nosec B104 — host set via env, Docker overrides to 0.0.0.0
+
+
+if __name__ == "__main__":
+    run_server()

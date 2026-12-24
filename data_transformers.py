@@ -50,7 +50,7 @@ class VesselTransformer:
         Calculate vessel-level KPI metrics from raw extracted data.
 
         Computes:
-        - Break Time (hrs) = Break Dis + Break Load
+        - Break Time (hrs) = in-window union, with Total stop as fallback
         - Net Working (hrs) = Gross Working - Break Time
         - Vessel Moves/Net Hour
         - Vessel Moves/Gross Hour
@@ -62,19 +62,23 @@ class VesselTransformer:
         Returns:
             vessel_info dict with KPI fields added/updated
         """
-        # Break time
-        vessel_info["Break Time (hrs)"] = round(
-            vessel_info.get("Break Dis (hrs)", 0.0)
-            + vessel_info.get("Break Load (hrs)", 0.0),
-            2,
-        )
-
-        # Net working = Gross - Break
+        # The extractor reconciles clock times against the reported total.
+        # Raw legacy dictionaries have only the two Total stop subtotals.
         gross_working = vessel_info.get("Gross Working (hrs)", 0.0)
-        break_time = vessel_info.get("Break Time (hrs)", 0.0)
-        vessel_info["Net Working (hrs)"] = round(
-            max(0.0, gross_working - break_time), 2
-        )
+        if "Break Check" not in vessel_info:
+            break_time = round(
+                vessel_info.get("Break Dis (hrs)", 0.0)
+                + vessel_info.get("Break Load (hrs)", 0.0),
+                2,
+            )
+            vessel_info["Break Time (hrs)"] = break_time
+            vessel_info["Net Working (hrs)"] = round(max(0, gross_working - break_time), 2)
+        from utils.vessel_breaks import validate_net
+
+        if vessel_info["Break Time (hrs)"] is not None:
+            validate_net(vessel_info)
+        # The master workbook uses a lowercase "time".
+        vessel_info["Break time (hrs)"] = vessel_info["Break Time (hrs)"]
 
         # Productivity metrics
         grand_total_conts = vessel_info.get("Grand Total Conts", 0)
@@ -83,8 +87,8 @@ class VesselTransformer:
 
         vessel_info["Vessel Moves/Net Hour"] = (
             round(grand_total_conts / net_working, 1)
-            if net_working > 0 and grand_total_conts > 0
-            else 0.0
+            if net_working and net_working > 0 and grand_total_conts > 0
+            else (None if net_working is None else 0.0)
         )
         vessel_info["Vessel Moves/Gross Hour"] = (
             round(grand_total_conts / gross_working, 1)

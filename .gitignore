@@ -95,3 +95,4 @@ data_input/*
 !data_input/.gitkeep
 outputs/*
 !outputs/.gitkeep
+.tdr-has-history

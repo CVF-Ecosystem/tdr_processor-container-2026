@@ -602,6 +602,9 @@ OPERATION_TYPE_SORT_ORDER = {
 }
 
 # Output Column Mapping & Order (for DataFrame rename and column selection)
+# Increment when a stored calculation changes, independent of app releases.
+FORMULA_VERSION = "TDR-2026.12.23-QC2"
+FORMULA_VERSION_COL = "Formula Version"
 VESSEL_COL_RENAMES_OUTPUT = {}  # Empty mapping - no renaming needed
 VESSEL_COLS_OUTPUT_ORDER = [
     "Filename",
@@ -632,6 +635,11 @@ VESSEL_COLS_OUTPUT_ORDER = [
     "Vessel Moves/Portstay Hour",
     "Vessel Moves/Gross Hour",
     "Vessel Moves/Net Hour",
+    "Break Check",
+    "Wait (hrs)",
+    "Wait Reason",
+    "Review Confirmed",
+    FORMULA_VERSION_COL,
 ]
 
 VESSEL_DATETIME_COLS_FORMAT = [
@@ -667,6 +675,8 @@ QC_COLS_OUTPUT_ORDER = [
     "Total Conts",
     "Gross moves/h",
     "Net moves/h",
+    "QC Check",
+    "Excluded (hrs)",
 ]
 
 QC_TIME_COLS_FORMAT = ["Start Time", "End Time"]

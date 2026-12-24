@@ -657,13 +657,12 @@ async def get_kpi_summary(
     net_col = "Net Working (hrs)" if "Net Working (hrs)" in df.columns else None
 
     if conts_col and net_col:
-        df["net_moves_h"] = (
-            (df[conts_col] / df[net_col])
-            .replace([float("inf"), float("-inf")], 0)
-            .fillna(0)
-            .round(1)
-        )
+        from utils.vessel_breaks import valid_net_series
+        net = valid_net_series(df)
+        df["net_moves_h"] = pd.to_numeric(df[conts_col], errors="coerce") / net
 
+        df["net_moves_h"] = df["net_moves_h"].round(1)
+        count = int(df["net_moves_h"].count())
         above_kpi = df[df["net_moves_h"] >= kpi_target]
         below_kpi = df[df["net_moves_h"] < kpi_target]
 
@@ -673,14 +672,14 @@ async def get_kpi_summary(
             "data_warnings": warnings,
             "totals_provisional": bool(warnings),
             "total_vessels": len(df),
+            "eligible_vessels": count,
             "above_kpi": len(above_kpi),
             "below_kpi": len(below_kpi),
-            "avg_net_moves_h": round(df["net_moves_h"].mean(), 2),
-            "max_net_moves_h": round(df["net_moves_h"].max(), 2),
-            "min_net_moves_h": round(df["net_moves_h"].min(), 2),
-            "kpi_achievement_rate": round(len(above_kpi) / len(df) * 100, 1)
-            if len(df) > 0
-            else 0,
+            "avg_net_moves_h": round(df["net_moves_h"].mean(), 2) if count else None,
+            "max_net_moves_h": round(df["net_moves_h"].max(), 2) if count else None,
+            "min_net_moves_h": round(df["net_moves_h"].min(), 2) if count else None,
+            "kpi_achievement_rate": round(len(above_kpi) / count * 100, 1)
+            if count else None,
         }
 
     return {"error": "Required columns not available"}
@@ -706,11 +705,9 @@ async def get_operator_performance():
     net_col = "Net Working (hrs)" if "Net Working (hrs)" in df.columns else None
 
     if conts_col and net_col:
-        df["net_moves_h"] = (
-            (df[conts_col] / df[net_col])
-            .replace([float("inf"), float("-inf")], 0)
-            .fillna(0)
-        )
+        from utils.vessel_breaks import valid_net_series
+        net = valid_net_series(df)
+        df["net_moves_h"] = pd.to_numeric(df[conts_col], errors="coerce") / net
 
     agg_cols: Dict[str, Any] = (
         {"net_moves_h": ["mean", "count"]} if "net_moves_h" in df.columns else {}
@@ -721,7 +718,7 @@ async def get_operator_performance():
     if agg_cols:
         result = df.groupby(op_col).agg(agg_cols).round(2).reset_index()
         result.columns = ["_".join(c).strip("_") for c in result.columns]
-        return result.to_dict(orient="records")
+        return result.astype(object).where(result.notna(), None).to_dict(orient="records")
 
     return []
 

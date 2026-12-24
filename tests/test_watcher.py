@@ -279,7 +279,7 @@ def test_startup_attempts_recovery_without_blocking_on_failure(tmp_path, monkeyp
 def test_dashboard_recovers_pending_output_before_launch(tmp_path, monkeypatch, blocked):
     import main
 
-    app = Mock(output_dir=tmp_path)
+    app = Mock(output_dir=tmp_path, _dashboard=None, _dashboard_poll=None)
     events = Mock()
     if blocked:
         events.recover.side_effect = OSError("Sharing violation")
@@ -291,7 +291,7 @@ def test_dashboard_recovers_pending_output_before_launch(tmp_path, monkeypatch, 
 
     events.recover.assert_called_once_with(tmp_path / "outputs")
     if blocked:
-        app._kill_existing_process.assert_not_called()
+        assert app._dashboard is None
         events.launch.assert_not_called()
         events.error.assert_called_once()
     else:

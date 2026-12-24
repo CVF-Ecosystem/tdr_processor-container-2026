@@ -26,7 +26,7 @@ TDR Processor dùng để đọc file Excel TDR, trích xuất dữ liệu tàu/
 
 1. Mở thư mục chứa `TDR_Processor.exe`.
 2. Double-click `TDR_Processor.exe`.
-3. Nhấn **Select files** để chọn file TDR Excel.
+3. Nhấn **Chọn tệp** để chọn file TDR Excel.
 4. Nhấn **Process** để xử lý.
 5. Xem kết quả trong thư mục `outputs/`.
 
@@ -38,6 +38,23 @@ backup/
 outputs/
 templates/
 ```
+
+### Khi ứng dụng báo có tệp cần kiểm tra
+
+Mở **Cần kiểm tra** sau khi nhập tệp, chọn thư mục hoặc để ứng dụng tự nhận tệp mới. Số trên nút là số tệp. Một tệp có thể có nhiều dòng cần xử lý. Tìm theo tên tệp, tàu, chuyến hoặc lý do. Chọn dòng để xem gì đã được tính và mục nào còn thiếu.
+
+- **Sửa trên ứng dụng** nếu đã có đủ thông tin để đối chiếu. Chọn trường cần sửa, nhập giá trị mới, kiểm tra các thay đổi rồi chọn **Lưu và tính lại**. Có thể sửa nhiều ô trong một lượt. Dùng ngày giờ theo mẫu `25/06/2026 14:30`. Ứng dụng lưu vào kho, tính lại báo cáo Excel và CSV. Làm mới Dashboard để xem kết quả. Không cần nhập lại tệp.
+- **Xuất danh sách Excel** để phân công kiểm tra. Tệp này ghi các vấn đề tại thời điểm xuất và đường dẫn nội bộ. Dùng **Mở Excel gốc** để sửa báo cáo nguồn, lưu và đóng Excel rồi chọn lại báo cáo đó. Nếu thư mục đang được theo dõi, ứng dụng sẽ nhận bản đã lưu. Không nhập bảng danh sách lỗi như một báo cáo TDR.
+
+Khi một mốc ngưng thiếu giờ kết thúc, đối chiếu sổ làm hàng trước khi điền. Không tự gán số 0. Nếu chỉ sai mã cẩu, xác minh đúng cẩu trước khi sửa. Thông báo thiếu QC không nhất thiết là nhập sai, chẳng hạn báo cáo chỉ dùng thiết bị GS.
+
+**Khi Excel mới khác bản đã sửa**, mở **Cần kiểm tra** và chọn báo cáo của chuyến đó. So sánh tệp, tàu và số chuyến trước khi chọn **Giữ bản đang dùng** hoặc **Dùng Excel mới**. Xác nhận thay thế chỉ khi đã kiểm tra các ô của bản mới. Nếu cả hai bản đều thiếu thông tin, giữ nguyên trạng thái chờ để đối chiếu.
+
+**Xem lại thay đổi** trong **Cần kiểm tra → Lịch sử sửa**. Chọn dòng để xem các ô đã sửa và thời điểm lưu. Chỉ dùng **Hoàn tác lần sửa** khi có bản hợp lệ trước đó. Giữ tệp Excel nguồn để có thể đối chiếu và tính lại khi cách tính thay đổi. Với ô công thức mà ứng dụng không tính lại an toàn, hãy sửa và lưu bằng Excel rồi nhập lại.
+
+**Khi chuyển máy hoặc cập nhật**, thoát hẳn ứng dụng và sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Chép nguyên bộ vào bản mới trước lần nhập đầu tiên. Nếu ứng dụng báo không thấy kho đã dùng, dừng nhập và kiểm tra thư mục đó. Không ghép lẻ tệp giữa hai kho. Chỉ nhập lại Excel nguồn sẽ không khôi phục những lần sửa trực tiếp đã mất.
+
+Giờ ngưng của tàu và cẩu phải nằm trong khoảng từ lúc cập cầu đến lúc rời cầu. Khi chuyến qua đêm, nhập cả ngày cho từng mốc. Nếu một dòng chỉ có tổng giờ ngưng, ứng dụng giữ số giờ đó khi sửa dòng khác. Đối chiếu sổ làm hàng để bổ sung giờ bắt đầu và kết thúc.
 
 ### Chạy từ mã nguồn cho kỹ thuật/dev
 
@@ -59,18 +76,20 @@ File đầu vào nên là Excel:
 .xls
 ```
 
-Có thể chọn file từ bất kỳ thư mục nào qua nút **Select files**. Nếu dùng chế độ theo dõi tự động, đặt file vào `data_input/`.
+Có thể chọn file từ bất kỳ thư mục nào qua nút **Chọn tệp**. Nếu dùng chế độ theo dõi tự động, đặt file vào `data_input/`.
+
+### Hẹn giờ nhập
+
+Mở **Cài đặt**, bật **Bật lịch nhập**, điền giờ và bấm **Lưu cài đặt**. Gõ `8:00` sẽ được lưu thành `08:00`. Khi giờ đã lưu bị hỏng, ứng dụng vẫn mở và báo tắt lịch để bạn đặt lại. Giữ ứng dụng chạy đến giờ hẹn. Nếu đang nhập tay, lượt theo lịch chờ đến khi nhập xong.
 
 ### Bước 2: Xử lý
 
-Trong GUI:
+Chọn **Chọn tệp** hoặc **Chọn thư mục**. Có thể kéo thả trực tiếp. Ứng dụng nhập ngay các báo cáo hợp lệ trong thư mục đã chọn, bỏ qua thư mục con và tệp tạm Excel.
 
-1. Chọn file.
-2. Kiểm tra danh sách file đã chọn.
-3. Nhấn **Process**.
-4. Theo dõi trạng thái và log trên màn hình.
-
-Sau khi xử lý xong, file gốc được backup theo cấu hình ứng dụng, dữ liệu tổng hợp được ghi vào `outputs/`.
+- Nếu có cảnh báo, đối chiếu tệp và lý do. Chỉ bấm **Xác nhận và nhập** khi đã kiểm tra. Nếu cần sửa, chọn **Mở Cần kiểm tra**.
+- Nếu Excel kết quả đang mở, đóng Excel để ứng dụng thử ghi lại. Chọn **Bỏ lần nhập này** để dừng chờ.
+- **Xem tất cả** mở lịch sử 5.000 dòng gần nhất. **Mở Excel kết quả** mở bảng tổng hợp tàu.
+- Khi bật lịch hoặc tự nhận, nút X có thể ẩn cửa sổ xuống khay hệ thống. Chọn **Thoát** từ khay để dừng hẳn. Khi đang ghi, ứng dụng đợi ghi xong.
 
 ### Bước 3: Kiểm tra kết quả
 
@@ -103,12 +122,12 @@ outputs/data_csv/container_details_wide.csv
 ### Excel
 
 ```text
-outputs/data_excel/vessel_master.xlsx
-outputs/data_excel/qc_productivity_master.xlsx
-outputs/data_excel/qc_operator_productivity_master.xlsx
-outputs/data_excel/delay_master.xlsx
-outputs/data_excel/container_master_long.xlsx
-outputs/data_excel/container_master_wide.xlsx
+outputs/data_excel/master_vessel_summary.xlsx
+outputs/data_excel/master_qc_productivity.xlsx
+outputs/data_excel/master_qc_operator_productivity.xlsx
+outputs/data_excel/master_delay_details.xlsx
+outputs/data_excel/master_container_details_long.xlsx
+outputs/data_excel/master_container_details_wide.xlsx
 ```
 
 ### SQLite
@@ -125,13 +144,22 @@ Dashboard sẽ ưu tiên đọc SQLite. Nếu database chưa có hoặc không �
 
 ### Mở dashboard từ GUI
 
-Nhấn nút **Web Dashboard** trong ứng dụng. Ứng dụng sẽ:
+Nhấn nút **Mở Web Dashboard** trong ứng dụng. Ứng dụng sẽ:
 
-1. Khởi chạy dashboard local tại `http://localhost:8503`.
+1. Mở Dashboard tại `http://127.0.0.1:8503` sau khi máy chủ sẵn sàng. Nếu cổng đang bận, ứng dụng báo để bạn kiểm tra và giữ nguyên chương trình đang dùng cổng.
 2. Chỉ cho phép truy cập local trên máy đang chạy app.
-3. Mở trình duyệt để người dùng xem dashboard.
+3. Dùng lại máy chủ khi mở lần nữa. Khi thoát hẳn ứng dụng, máy chủ do ứng dụng mở cũng dừng.
 
 Người dùng cuối không cần nhập token khi mở dashboard từ GUI hoặc từ file exe.
+
+### Xem thử bảy trang mới
+
+Trong bản chạy từ mã nguồn đã cập nhật, mở **Mở Web Dashboard** như trên. Ngay trong thẻ đó, giữ nguyên tên máy và cổng, thay phần sau cổng bằng `/moi/` rồi nhấn Enter. Ví dụ, từ `http://127.0.0.1:8503/` mở `http://127.0.0.1:8503/moi/`. Để quay lại, dùng `/`. Không chép mã truy cập vào đường dẫn.
+
+- Bản mới có Tổng quan, Tàu, Năng suất QC, Ngưng làm hàng, Hàng hóa, Kế hoạch cầu bến và Hệ thống.
+- **Báo cáo vừa nhập** cho biết lần nhập gần nhất. **Chuyến cần kiểm tra** tách tệp chưa tính khỏi chuyến đã nhập nhưng còn cảnh báo.
+- Tổng giờ ngưng từng tàu lấy từ báo cáo. Phân tích nguyên nhân chỉ dùng các khoảng ngưng đọc được, nên hai số có thể khác nhau. Mở chuyến có cảnh báo để đối chiếu.
+- Kho cũ có thể chưa lưu chi tiết giờ ngưng. Với tệp chưa sửa trong ứng dụng, chọn đúng Excel gốc, bật **Nhập lại cả báo cáo đã nhập** và nhập lại để bổ sung. Giữ bản sửa nếu đã sửa trực tiếp trong ứng dụng. Không xóa kho để nhập lại.
 
 ### Chạy dashboard thủ công cho kỹ thuật/dev
 
@@ -165,18 +193,36 @@ Không bật `TDR_AUTH_DISABLED=true` trên máy dùng chung hoặc môi trườ
 |---|---|
 | Tổng quan KPI | Số tàu, moves, năng suất, KPI target |
 | Cảnh báo KPI | Tàu/cẩu không đạt ngưỡng KPI |
-| Năng suất QC | Phân tích năng suất khai thác từng QC |
-| Năng suất vận hành | Năng suất sau khi loại delay không do operator |
-| Delay | Tổng hợp delay theo loại, QC, tàu |
+| Năng suất QC | Gross và Net khai thác cảng theo từng cẩu |
+| Năng suất vận hành | Net lái cẩu, tổng hợp theo mã QC |
+| Ngưng làm hàng | Xem từng nhóm theo QC và chuyến tàu |
 | Container | Chi tiết container long/wide format |
 | Timeline | Diễn biến làm hàng theo thời gian |
 | Data quality | Kiểm tra độ đầy đủ và bất thường dữ liệu |
 
-KPI mặc định:
+### Đọc chỉ số tàu
 
-```text
-45 moves/hour
-```
+Giờ nằm cầu tính từ ATB đến ATD. Tàu đi sửa chữa rồi quay lại xếp hàng vẫn là một chuyến. Giờ Gross tính từ lúc bắt đầu làm hàng đầu tiên đến lúc kết thúc cuối cùng. Giờ Net trừ thời gian ngưng theo bảng Break Time của tàu. Chỉ trừ phần trong giờ Gross, khoảng trùng nhau tính một lần. Nếu giờ chi tiết lệch tổng ghi trên biểu mẫu, xem cột `Break Check` để đối chiếu.
+
+Tốc độ tàu dùng tổng số container chia cho số giờ tương ứng. Năng suất tàu trung bình là trung bình tốc độ Net theo chuyến. Ngưỡng mặc định của tàu là 45 moves/giờ.
+
+### Đọc năng suất QC
+
+| Nhóm ngưng làm hàng | Net khai thác cảng | Net lái cẩu |
+|---|---|---|
+| Stop 1 · Cảng, bao gồm mã d | Giữ trong giờ Net | Trừ |
+| Stop 2 · Hãng tàu | Trừ | Trừ |
+| Stop 3 · Bất khả kháng | Trừ | Trừ |
+
+Sản lượng QC gồm dỡ, xếp và đảo chuyển. Cùng một sản lượng được chia cho ba mốc thời gian. Gross tính từ lúc cẩu bắt đầu đến lúc kết thúc. Hai cột Net trừ giờ ngưng theo bảng trên. Mỗi khoảng ngưng chỉ tính trong giờ hoạt động của đúng cẩu trên đúng chuyến. Đừng trừ thêm ô `Delay times` của Excel.
+
+Ví dụ, một cẩu thực hiện 200 moves trong 10 giờ Gross. Nếu mỗi nhóm ngưng 1 giờ, tốc độ Gross là 20,0 moves/giờ. Net khai thác cảng còn 8 giờ, đạt 25,0 moves/giờ. Net lái cẩu còn 7 giờ, đạt 28,6 moves/giờ.
+
+QC chung lấy tổng moves chia tổng giờ cẩu tương ứng trên cùng các chuyến đủ số liệu. Mỗi giờ của mỗi cẩu đều được tính, kể cả khi nhiều cẩu cùng làm hàng. Xem `QC Check` để biết vì sao một chuyến chưa đủ điều kiện so sánh. Tên lái cẩu không tham gia phép tính.
+
+### Khi nhập báo cáo
+
+Nếu ứng dụng báo ngày mâu thuẫn, tên tàu có chữ DEMO hoặc TEST, hoặc tổng container bằng 0 trong khi bảng QC có sản lượng, hãy kiểm tra tệp gốc. Chọn Không để sửa Excel rồi nhập lại. Chỉ xác nhận khi đã kiểm chứng số liệu đúng. Chế độ tự động để riêng báo cáo này cho đến khi bạn chọn tệp để kiểm tra. Bản sao y hệt đổi tên không làm tăng số chuyến.
 
 ---
 
@@ -186,7 +232,7 @@ KPI mặc định:
 
 Trong GUI:
 
-1. Mở **Settings**.
+1. Mở **Cài đặt**.
 2. Nhập SMTP server, port, email/user và password.
 3. Nhấn **Test Connection** để kiểm tra.
 4. Nhấn **Save Credentials** để lưu.

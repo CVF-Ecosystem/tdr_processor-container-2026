@@ -11,6 +11,7 @@ Log Format:
 """
 
 import logging
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from datetime import datetime
 
@@ -47,12 +48,14 @@ def setup_logging():
     # Xóa handlers cũ tránh duplicate
     for handler in logging.root.handlers[:]:
         logging.root.removeHandler(handler)
+        if isinstance(handler, RotatingFileHandler):
+            handler.close()
 
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
 
     # --- Handler 1: Plain-text (giữ nguyên như cũ) ---
-    plain_handler = logging.FileHandler(log_file_path, mode="w", encoding="utf-8")
+    plain_handler = RotatingFileHandler(log_file_path, maxBytes=2_000_000, backupCount=2, encoding="utf-8")
     plain_handler.setLevel(log_level)
     plain_handler.setFormatter(
         logging.Formatter(config.LOG_FORMAT, datefmt=config.LOG_DATE_FORMAT)
@@ -63,7 +66,7 @@ def setup_logging():
     try:
         from pythonjsonlogger import jsonlogger  # type: ignore[import]
 
-        json_handler = logging.FileHandler(json_log_path, mode="w", encoding="utf-8")
+        json_handler = RotatingFileHandler(json_log_path, maxBytes=2_000_000, backupCount=2, encoding="utf-8")
         json_handler.setLevel(log_level)
         json_handler.setFormatter(
             jsonlogger.JsonFormatter(

@@ -64,7 +64,7 @@ def apply_qc_calculations(
     return result_df
 
 
-def calculate_vessel_kpis(vessel_info: Dict[str, Any]) -> Dict[str, float]:
+def calculate_vessel_kpis(vessel_info: Dict[str, Any]) -> Dict[str, Optional[float]]:
     """
     Calculate vessel-level KPIs (Key Performance Indicators) from vessel information.
 
@@ -99,10 +99,12 @@ def calculate_vessel_kpis(vessel_info: Dict[str, Any]) -> Dict[str, float]:
     gross_working_hours: float = vessel_info.get("Gross Working (hrs)", 0.0)
     portstay_hours: float = vessel_info.get("Portstay (hrs)", 0.0)
 
-    kpis: Dict[str, float] = {}
+    kpis: Dict[str, Optional[float]] = {}
 
     # Calculate Vessel Moves per Net Hour
-    if net_working_hours > 0 and grand_total_containers > 0:
+    if net_working_hours is None or (gross_working_hours and net_working_hours > gross_working_hours):
+        kpis["Vessel Moves/Net Hour"] = None
+    elif net_working_hours > 0 and grand_total_containers > 0:
         kpis["Vessel Moves/Net Hour"] = round(
             grand_total_containers / net_working_hours, 1
         )

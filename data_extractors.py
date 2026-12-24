@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime, date, timedelta  # <<< THÊM timedelta VÀO ĐÂY
 import pandas as pd  # <<< THÊM DÒNG NÀY
 
+from utils.vessel_breaks import reconcile_breaks
 
 try:
     import config
@@ -70,6 +71,8 @@ class DataExtractor:
             raise ValueError(f"File does not exist: {filepath_obj}")
 
         self.worksheet = worksheet
+        self.ship_breaks = None
+        self.qc_issue = "empty"
         self.filepath_obj = (
             filepath_obj  # Lưu lại để có thể dùng filename trong các phương thức
         )
@@ -119,7 +122,8 @@ class DataExtractor:
 
         # Legacy sample files used a trailing "(DEMO)" marker. Normalize it at
         # ingestion so every downstream table receives the production name.
-        info["Vessel Name"] = normalize_vessel_name(info.get("Vessel Name"))
+        self.source_vessel_name = info.get("Vessel Name")
+        info["Vessel Name"] = normalize_vessel_name(self.source_vessel_name)
 
         init_ref_date = parse_excel_datetime(
             raw_vals.get("Report Date_str"), is_just_date=True, context="ReportDateStr"
@@ -257,76 +261,72 @@ class DataExtractor:
             and last_op > first_op
             else 0.0
         )
-        # <<< THAY THẾ HOÀN TOÀN KHỐI CODE LẤY BREAK TIME DƯỚI ĐÂY
         info["Break Dis (hrs)"], info["Break Load (hrs)"] = 0.0, 0.0
-        # 1. Tìm vị trí của bảng "Break Time"
-        r_break_time_header, _ = find_label_row_col(
-            self.worksheet,
-            config.LABEL_BREAK_TIME_SUMMARY_VESSEL,
-            specific_col_letter="B",
-            max_search_rows=self.worksheet.max_row,
+        header, _ = find_label_row_col(
+            self.worksheet, config.LABEL_BREAK_TIME_SUMMARY_VESSEL,
+            specific_col_letter="B", max_search_rows=self.worksheet.max_row,
             partial_match=True,
         )
-
-        if r_break_time_header:
-            # 2. Từ vị trí đó, tìm dòng "Total stop" trong phạm vi 5 dòng tiếp theo
-            #    chỉ tìm trong cột B để đảm bảo đúng
-            r_total_stop, _ = find_label_row_col(
-                self.worksheet,
-                "Total stop",
-                start_row=r_break_time_header + 1,
-                max_search_rows=5,  # Giới hạn vùng tìm kiếm
-                specific_col_letter="B",
-                partial_match=True,
+        total = None
+        if header:
+            total, _ = find_label_row_col(
+                self.worksheet, "Total stop", start_row=header + 1,
+                max_search_rows=20, specific_col_letter="B", partial_match=True,
             )
 
-            if r_total_stop:
-                logging.info(
-                    f"Tìm thấy dòng 'Total stop' cho Break Time ở hàng {r_total_stop}."
-                )
-                # 3. Lấy dữ liệu từ các cột đã định nghĩa trong config tại dòng "Total stop"
-                dis_break_col_idx = col_letter_to_index(
-                    config.BREAK_TIME_DISCHARGE_COL_LETTER
-                )
-                load_break_col_idx = col_letter_to_index(
-                    config.BREAK_TIME_LOADING_COL_LETTER
-                )
-
-                if dis_break_col_idx:
-                    raw_dis_break = self.worksheet.cell(
-                        r_total_stop, dis_break_col_idx
-                    ).value
-                    info["Break Dis (hrs)"] = parse_time_duration(raw_dis_break)
-
-                if load_break_col_idx:
-                    raw_load_break = self.worksheet.cell(
-                        r_total_stop, load_break_col_idx
-                    ).value
-                    info["Break Load (hrs)"] = parse_time_duration(raw_load_break)
-            else:
-                logging.warning(
-                    "Không tìm thấy dòng 'Total stop' trong bảng Break Time. Break time có thể không chính xác."
-                )
-        else:
-            logging.warning(
-                f"Không tìm thấy bảng '{config.LABEL_BREAK_TIME_SUMMARY_VESSEL}'. Break time sẽ là 0."
-            )
-        # <<< KẾT THÚC KHỐI CODE THAY THẾ
-        # 4. Tính toán các giá trị khác dựa trên thông tin đã trích xuất
-        info["Break Time (hrs)"] = round(
-            info.get("Break Dis (hrs)", 0.0) + info.get("Break Load (hrs)", 0.0), 2
-        )
-        info["Net Working (hrs)"] = info["Gross Working (hrs)"]
+        entries = None
+        missing_break_cells = []
+        if total:
+            entries = []
+            self.ship_breaks = (first_op, last_op, [])
+            layout = []
+            for col in range(3, min(16, self.worksheet.max_column) + 1):
+                label = str(self.worksheet.cell(header + 1, col).value).strip().lower()
+                if label in ("from", "to", "hours"):
+                    layout.append((label, col))
+            # Some layouts merge the cell after To. Follow the actual two
+            # header triples rather than assuming the time is always E/K.
+            named = [x[0] for x in layout] == ["from", "to", "hours"] * 2
+            for offset, (field, letter) in enumerate((
+                ("Break Dis (hrs)", config.BREAK_TIME_DISCHARGE_COL_LETTER),
+                ("Break Load (hrs)", config.BREAK_TIME_LOADING_COL_LETTER),
+            )):
+                if named:
+                    begin, end, col = [x[1] for x in layout[3 * offset:3 * offset + 3]]
+                else:
+                    col = col_letter_to_index(letter)
+                    begin, end = col - 2, col - 1
+                info[field] = parse_time_duration(self.worksheet.cell(total, col).value)
+                # The remark can follow a spacer or a merged Hours cell.
+                # Never cross from discharge into the loading block.
+                boundary = next((c for label, c in layout if label == "from" and c > col),
+                                self.worksheet.max_column + 1 if offset else col + 2)
+                remarks = [c for c in range(col + 1, boundary)
+                           if str(self.worksheet.cell(header + 1, c).value).strip().casefold()
+                           in ("remark", "remarks")]
+                for r in range(header + 1, total):
+                    start = self.worksheet.cell(r, begin).value
+                    stop = self.worksheet.cell(r, end).value
+                    if start is None and stop is None:
+                        continue
+                    if str(start).strip().lower() == "from" and str(stop).strip().lower() == "to":
+                        continue
+                    if start is None or stop is None:
+                        missing_break_cells.append(self.worksheet.cell(r, begin if start is None else end).coordinate)
+                    note = " ".join(value.strip() for c in (remarks or range(col + 1, boundary))
+                                    if isinstance(value := self.worksheet.cell(r, c).value, str))
+                    entries.append((start, stop, note))
+                    self.ship_breaks[2].append(("load" if offset else "dis", start, stop, note))
+        reconcile_breaks(info, first_op, last_op, entries)
+        if missing_break_cells:
+            info["Break Check"] = "Thiếu giờ ở ô " + ", ".join(missing_break_cells) + ". " + info["Break Check"]
         info["Idle (hrs)"] = max(
             0, info["Portstay (hrs)"] - info["Gross Working (hrs)"]
         )
 
-        for kpi in [
-            "Vessel Moves/Net Hour",
-            "Vessel Moves/Gross Hour",
-            "Vessel Moves/Portstay Hour",
-        ]:
-            info[kpi] = 0.0
+        info["Vessel Moves/Net Hour"] = None if info["Net Working (hrs)"] is None else 0.0
+        info["Vessel Moves/Gross Hour"] = 0.0
+        info["Vessel Moves/Portstay Hour"] = 0.0
 
         # Lưu lại vessel_name và voyage_no để các hàm extract khác có thể dùng
         self.vessel_name = info.get("Vessel Name")
@@ -390,6 +390,7 @@ class DataExtractor:
             )
             return qc_data_list
 
+        self.qc_issue = "unread"
         hdr_r1 = r_qc_h + config.QC_HEADER_ROW_1_OFFSET
         hdr_r2 = r_qc_h + config.QC_HEADER_ROW_2_OFFSET
         header_values_row_1 = [
@@ -457,23 +458,18 @@ class DataExtractor:
             end_value = e_val_cell.value if e_val_cell else None
             qc_no_str = str(qc_no_val).strip().upper() if qc_no_val else ""
 
-            if (
-                not qc_no_str
-                or "total" in qc_no_str.lower()
-                or (pd.isna(start_value) and pd.isna(end_value))
-            ):
-                logging.info(
-                    f"QC Productivity: Stopping read at row {curr_r} due to empty/total QC No. or missing Start/End Time."
-                )
+            # Templates pre-allocate several blank QC slots. Stop at the next
+            # section, never at an unused slot between two assignments.
+            if qc_no_str.startswith(("TOTAL", "OPEN/CLOSE", "OPEN / CLOSE", "QC NO", "*", "BREAK TIME", "STOP -")):
                 break
+            if not qc_no_str or (pd.isna(start_value) and pd.isna(end_value)):
+                curr_r += 1
+                continue
 
-            is_valid_qc_identifier = any(
-                identifier in qc_no_str for identifier in config.QC_IDENTIFIERS_IN_DATA
-            )
-            if not is_valid_qc_identifier:
-                logging.debug(
-                    f"QC Productivity: Row {curr_r} QC No. '{qc_no_str}' does not match identifiers. Skipping."
-                )
+            # Preserve mistyped codes for the whole-voyage check. GS is
+            # separate equipment, not a shore crane.
+            if qc_no_str == "GS":
+                self.qc_issue = "gs"
                 curr_r += 1
                 continue
 
@@ -609,32 +605,31 @@ class DataExtractor:
                 )
                 return delay_list
         qc_header_row = r_delay_start + config.DELAY_QC_HEADER_ROW_OFFSET
+        # The first Stop header defines each block. Some forms shift the
+        # third block or include additional cranes past column O.
+        blocks = []
+        for r in range(qc_header_row + 1, min(self.worksheet.max_row, qc_header_row + 5) + 1):
+            headers = [(str(self.worksheet.cell(r, col).value or "").strip().casefold(), col)
+                       for col in range(3, self.worksheet.max_column + 1)]
+            markers = [(k, col) for k, col in headers if k in ("from", "to", "hours")]
+            for pos, (key, start) in enumerate(markers[:-2]):
+                if key == "from" and [m[0] for m in markers[pos+1:pos+3]] == ["to", "hours"]:
+                    end, duration = markers[pos+1][1], markers[pos+2][1]
+                    if duration - start <= 4:
+                        blocks.append((start, end, duration, duration + 1))
+            if blocks:
+                break
+        if not blocks:
+            blocks = [tuple(col_letter_to_index(block[field]) for field in (
+                "from_col_letter", "to_col_letter", "hours_col_letter", "error_remark_col_letter"
+            )) for block in config.DELAY_QC_COLUMN_BLOCKS]
         qc_configs_from_file = []
-        for qc_block_cfg in config.DELAY_QC_COLUMN_BLOCKS:
-            qc_name_col_idx = col_letter_to_index(qc_block_cfg["name_col_letter"])
-            if not qc_name_col_idx:
-                continue
-            qc_name_val = self.worksheet.cell(qc_header_row, qc_name_col_idx).value
-            qc_name_str = str(qc_name_val).strip().upper() if qc_name_val else ""
-            if qc_name_str and any(
-                identifier in qc_name_str
-                for identifier in config.DELAY_QC_IDENTIFIERS_IN_HEADER
-            ):
-                qc_configs_from_file.append(
-                    {
-                        "name": str(qc_name_val).strip(),
-                        "from_idx": col_letter_to_index(
-                            qc_block_cfg["from_col_letter"]
-                        ),
-                        "to_idx": col_letter_to_index(qc_block_cfg["to_col_letter"]),
-                        "hrs_idx": col_letter_to_index(
-                            qc_block_cfg["hours_col_letter"]
-                        ),
-                        "err_idx": col_letter_to_index(
-                            qc_block_cfg["error_remark_col_letter"]
-                        ),
-                    }
-                )
+        for start, end, duration, remark in blocks:
+            value = self.worksheet.cell(qc_header_row, start).value
+            name = str(value or "").strip().upper()
+            if name and name not in ("GS", "0", "REMARK", "REMARKS"):
+                qc_configs_from_file.append(dict(name=name, from_idx=start, to_idx=end,
+                                                 hrs_idx=duration, err_idx=remark))
         if not qc_configs_from_file:
             logging.warning(
                 f"No valid QC names found in delay header (row {qc_header_row}) for {self.filename_str}. Skipping delay details."
@@ -646,7 +641,6 @@ class DataExtractor:
         last_processed_row_for_stops = qc_header_row + 1
         for stop_cat_key, stop_cat_config in config.DELAY_STOP_CATEGORIES.items():
             stop_label_text = stop_cat_config["label"]
-            rows_to_check_for_stop = stop_cat_config["rows_to_check"]
             sub_header_texts_for_stop = stop_cat_config.get("sub_header_texts", [])
             r_stop_label, _ = find_label_row_col(
                 self.worksheet,
@@ -685,10 +679,7 @@ class DataExtractor:
                     logging.info(
                         f"Delay Details: Row {r_stop_label} for '{stop_label_text}' is a sub-header. Data starts at {data_start_for_this_stop}."
                     )
-            for i in range(rows_to_check_for_stop):
-                current_data_row = data_start_for_this_stop + i
-                if current_data_row > self.worksheet.max_row:
-                    break
+            for current_data_row in range(data_start_for_this_stop, self.worksheet.max_row + 1):
                 label_in_col_b = (
                     str(
                         self.worksheet.cell(
@@ -705,26 +696,9 @@ class DataExtractor:
                     )
                     last_processed_row_for_stops = current_data_row + 1
                     break
-                is_empty_across_all_qcs_this_row = True
-                if i > 0:
-                    is_empty_across_all_qcs_this_row = all(
-                        (
-                            not self.worksheet.cell(
-                                current_data_row, qc_cfg["from_idx"]
-                            ).value
-                            and not self.worksheet.cell(
-                                current_data_row, qc_cfg["to_idx"]
-                            ).value
-                            and not self.worksheet.cell(
-                                current_data_row, qc_cfg["hrs_idx"]
-                            ).value
-                        )
-                        for qc_cfg in qc_configs_from_file
-                    )
-                if i > 0 and not label_in_col_b and is_empty_across_all_qcs_this_row:
-                    logging.info(
-                        f"Delay Details: Row {current_data_row} for '{stop_label_text}' appears empty. Stopping this category."
-                    )
+                # Some forms contain extra entries beyond the fourth line.
+                # Do not cross a new section if the total label is missing.
+                if current_data_row > r_stop_label and label_in_col_b.startswith(("stop", "break time")):
                     last_processed_row_for_stops = current_data_row
                     break
                 for qc_c in qc_configs_from_file:
@@ -766,6 +740,10 @@ class DataExtractor:
                     ):
                         continue
                     dur_from_file = parse_time_duration(hrs_raw)
+                    if isinstance(hrs_raw, datetime) and hrs_raw.year in (1900, 1904):
+                        # An Excel h:mm cell may contain multiple full days.
+                        from openpyxl.utils.datetime import to_excel
+                        dur_from_file = round(to_excel(hrs_raw, self.worksheet.parent.epoch) * 24, 2)
                     from_p = parse_excel_datetime(
                         from_raw,
                         ref_date_for_delay_calc,
@@ -801,7 +779,7 @@ class DataExtractor:
                             f"DUR_MISMATCH: QC='{qc_name_d}',Stop='{stop_label_text}',R={current_data_row}. FileHrs={dur_from_file:.2f}, CalcHrs={dur_calc:.2f}. Using FileHrs."
                         )
                         dur_use = dur_from_file
-                    if dur_use > 0:
+                    if dur_use > 0 or dur_from_file < 0:
                         err_c, err_t = classify_error_code(err_rem_s)
                         delay_list.append(
                             {
@@ -812,7 +790,8 @@ class DataExtractor:
                                 "Stop Category": stop_label_text,
                                 "From Time": from_f,
                                 "To Time": to_f,
-                                "Duration (hrs)": dur_use,
+                                "Duration (hrs)": dur_use if dur_from_file >= 0 else None,
+                                **({"Invalid Duration": True} if dur_from_file < 0 else {}),
                                 "Error Code": err_c,
                                 "Error Type": err_t,
                                 "Remark": err_rem_s,
@@ -821,11 +800,6 @@ class DataExtractor:
                         logging.info(
                             f"DELAY_REC: QC='{qc_name_d}',Stop='{stop_label_text}',R={current_data_row},From='{from_f}',To='{to_f}',Dur={dur_use:.2f},Err='{err_c}',Type='{err_t}'"
                         )
-                if (
-                    i == rows_to_check_for_stop - 1
-                    or config.LABEL_TOTAL_STOP_IN_DELAY_TABLE in label_in_col_b
-                ):
-                    last_processed_row_for_stops = current_data_row + 1
         logging.info(
             f"--- Delay Details Extracted for {self.filename_str}. Count: {len(delay_list)} ---"
         )

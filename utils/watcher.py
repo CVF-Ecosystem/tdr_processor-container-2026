@@ -25,12 +25,17 @@ def file_version(path: Path) -> FileVersion | None:
     return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def is_report_file(path: Path) -> bool:
+    return not path.name.startswith("~$") and path.suffix.lower() in (".xlsx", ".xls")
+
+
 class Watcher:
     """Poll existing and incoming files with per-run version deduplication."""
 
     def __init__(self, path_to_watch, *, settle_seconds: float = 2.0) -> None:
         self.path = Path(path_to_watch)
         self.settle_seconds = settle_seconds
+        self.folder_missing = False
         self.is_running = False
         self._observed: dict[Path, tuple[FileVersion, float]] = {}
         self._handled: WatchBatch = {}
@@ -60,11 +65,16 @@ class Watcher:
         try:
             entries = sorted(self.path.iterdir())
         except OSError as exc:
-            logging.warning("[Watcher] Cannot scan %s: %s", self.path, exc)
+            if not self.folder_missing:
+                logging.warning("[Watcher] Không thấy thư mục: %s", exc)
+            self.folder_missing = True
             return {}
+        if self.folder_missing:
+            self.folder_missing = False
+            logging.info("[Watcher] Đã nhận lại thư mục.")
 
         for path in entries:
-            if path.name.startswith("~$") or path.suffix.lower() not in (".xlsx", ".xls"):
+            if not is_report_file(path):
                 continue
             seen.add(path)
             version = file_version(path)
@@ -93,7 +103,12 @@ class Watcher:
                 if self._waiting_for_zip.get(path) != version:
                     logging.warning("[Watcher] Waiting for a complete XLSX file: %s", path.name)
                     self._waiting_for_zip[path] = version
-                continue
+                # A stable but unreadable file gets one review entry. A change
+                # starts a fresh settling window and is always eligible again.
+                if now - since < 60:
+                    continue
+            else:
+                self._waiting_for_zip.pop(path, None)
             if file_version(path) == version:
                 ready[path] = version
 
@@ -104,6 +119,9 @@ class Watcher:
             self._retry_on_restart.discard(path)
             self._export_retries.pop(path, None)
         return ready
+
+    def incomplete(self, path, version):
+        return self._waiting_for_zip.get(path) == version
 
     def mark_dispatched(self, batch: WatchBatch) -> None:
         self._handled.update(batch)
