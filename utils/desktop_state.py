@@ -26,6 +26,7 @@ class Report:
     voyage: str = ""
     reason: str = ""
     report_id: str = ""
+    needs_check: bool = False  # Imported, with figures of its own to compare.
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,9 @@ class DesktopState:
                                      item.get("vessel", ""), item.get("voyage", ""),
                                      item.get("reason") or "Kiểm tra lại tệp."))
         reports = tuple(Report(Path(r["filename"]).name, r.get("vessel", ""), r.get("voyage", ""),
-                               report_id=r.get("report_id", "")) for r in result.get("reports", ()))
+                               report_id=r.get("report_id", ""), needs_check=bool(r.get("needs_check")))
+                        for r in result.get("reports", ()))
+        doubtful = any(r.needs_check for r in reports)
         count = result.get("processed_count", 0)
         total = result.get("review_count", self.review_total)
         notice = result.get("review_error") or ""
@@ -77,12 +80,12 @@ class DesktopState:
                     "Ứng dụng sẽ thử lại." if retrying else "Sau đó nhập lại báo cáo.")
             else:
                 phase, text = Phase.ERROR, result.get("message") or "Chưa lưu được kết quả."
-        elif issues or result.get("data_warnings") or notice:
+        elif issues or doubtful or notice:
             phase = Phase.REVIEW
             text = " ".join(filter(None, (
                 f"Đã nhập {count} tệp.",
                 f"Lần này có {len(issues)} tệp chưa nhập." if issues
-                else "Có số liệu cần đối chiếu." if result.get("data_warnings") else "",
+                else "Có số liệu cần đối chiếu." if doubtful else "",
                 notice or "Mở Cần kiểm tra.")))
         elif result.get("errors"):
             phase, text = Phase.ERROR, "Có lỗi khi nhập. Kiểm tra lại kết quả."

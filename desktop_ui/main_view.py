@@ -58,7 +58,10 @@ def card(state: DesktopState, *, drop=True, can_retry=False, can_cancel=False):
         else:
             title = (f"Đã nhập {state.processed} báo cáo" if state.processed else "Không có báo cáo mới") + (
                 ", chưa cập nhật danh sách cần kiểm tra" if state.review_notice else ", có số liệu cần đối chiếu")
-            lines = [_name(r) for r in state.reports[:2]]
+            doubtful = [r for r in state.reports if r.needs_check]
+            lines = [_name(r) for r in (doubtful or state.reports)[:2]]
+            if len(doubtful) > 2:
+                lines.append(f"và {len(doubtful) - 2} báo cáo khác trong Cần kiểm tra")
         if state.review_notice:
             lines.append(state.review_notice)
         buttons = [("Mở Cần kiểm tra", "open_review")]

@@ -19,6 +19,7 @@ from pathlib import Path
 import openpyxl
 
 import config
+from utils.own_excel import filename_counts
 
 # Workbook, worksheet and corresponding CSV/SQLite name.
 REPORTS = (
@@ -315,7 +316,13 @@ def output_lock(root):
 
 def _excel_rows(path, sheet):
     with closing(openpyxl.load_workbook(path, read_only=True, data_only=True)) as wb:
-        rows = wb[sheet].values
+        ws = wb[sheet]
+        try:
+            return filename_counts(ws)
+        except Exception:
+            # Saved by Excel, edited or damaged. The full reader decides, as it always has.
+            LOG.debug("Đọc đầy đủ %s", path)
+        rows = ws.values
         column = next(rows).index("Filename")
         return Counter(row[column] for row in rows if row[column] is not None)
 

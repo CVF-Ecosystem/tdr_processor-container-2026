@@ -5,6 +5,8 @@ import pandas as pd
 from datetime import datetime  # Cho isinstance check
 import shutil
 
+from utils.own_excel import sheet_values
+
 try:
     import config
 except ImportError:
@@ -17,6 +19,23 @@ except ImportError:
         TIME_FORMAT_OUT = "%H:%M"
 
     config = ConfigMockExcelHandler()
+
+
+def read_table(path, sheet_name, **options):
+    """pd.read_excel for a sheet of ours. pandas still decides every column type."""
+    with pd.ExcelFile(path, engine="openpyxl") as book:
+        reader = book._reader
+        full = reader.get_sheet_data
+
+        def quick(sheet, *args, **kwargs):
+            try:
+                return sheet_values(sheet)
+            except Exception:
+                # Saved by Excel, edited or damaged. The full reader decides, as it always has.
+                return full(sheet, *args, **kwargs)
+
+        reader.get_sheet_data = quick
+        return book.parse(sheet_name=sheet_name, **options)
 
 
 def append_df_to_excel(
@@ -54,8 +73,8 @@ def append_df_to_excel(
     df_existing = pd.DataFrame()
     if filename_path_obj.exists():
         try:
-            df_existing = pd.read_excel(
-                filename_path_obj, sheet_name=sheet_name_str, engine="openpyxl",
+            df_existing = read_table(
+                filename_path_obj, sheet_name_str,
                 **({
                     "dtype": {"Filename": str, "Voyage": str, "QC No.": str},
                     "keep_default_na": False, "na_values": [""],

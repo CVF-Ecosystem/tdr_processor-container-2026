@@ -749,7 +749,7 @@ class ReportProcessor:
         confirm_review=None,
         rejected_inputs=None, approval=None,
     ) -> dict:
-        from utils.corrections import _workbook, ignored_sources, remember_import
+        from utils.corrections import _workbook, ignored_sources, needs_check, remember_import
 
         start_total_time = time_module.perf_counter()
         self.all_vessel_dfs.clear()
@@ -1007,11 +1007,18 @@ class ReportProcessor:
                 result_message += "\nTổng tạm tính. Cần đối chiếu " + ", ".join(dict.fromkeys(c["filename"] for c in coverage))
             previous_ids = {v.report_id for v in versions.live.values()}
             published_ids = [v.report_id for v in versions.added.values()]
-            review_count, review_error = remember_import(
+            to_check, review_error = remember_import(
                 self.output_dir, scanned, {**(rejected_inputs or {}), **rejected}, identities,
                 reports=published_ids, new_reports=[uid for uid in published_ids if uid not in previous_ids],
                 skipped=self.skipped_files_count + len(rejected_inputs or {}),
             )
+            review_count = None if to_check is None else len({i["id"] for i in to_check})
+            # The store keeps older calls to compare. Say here which reports of this import are among them.
+            doubtful = {c.get("report_id") for c in coverage}
+            for report in published.values():
+                report["needs_check"] = report["report_id"] in doubtful or needs_check(report, to_check or ())
+            if None in doubtful:
+                review_error = review_error or "Chưa đọc được cảnh báo của kho. Hãy nhập lại để đối chiếu."
             if review_error:
                 result_message += "\n" + review_error
             elif review_count:

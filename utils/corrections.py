@@ -32,7 +32,7 @@ def _sources(root):
 
 
 def remember_import(root, scanned, rejected, identities, *, reports=(), new_reports=(), skipped=0):
-    """Called under the output lock only after successful publication."""
+    """Called under the output lock only after successful publication. Returns the items still to be checked."""
     try:
         if scanned or rejected:
             index = root / INDEX
@@ -58,9 +58,19 @@ def remember_import(root, scanned, rejected, identities, *, reports=(), new_repo
                              processed=len(reports), skipped=skipped,
                              rejected=[str(path.resolve()) for path in rejected])
                 conn.execute("INSERT OR REPLACE INTO last_batch VALUES(1, ?)", (json.dumps(batch),))
-        return len({row['id'] for row in _issues(root)}), ""
+        return _issues(root), ""
     except (sqlite3.Error, OSError, ValueError):
         return None, "Chưa cập nhật được danh sách cần kiểm tra. Hãy chọn lại thư mục Excel."
+
+
+def needs_check(report, issues):
+    """Whether an imported report has figures, or another file of the same voyage, waiting in the list."""
+    pair = voyage({"Vessel Name": report["vessel"], "Voyage": report["voyage"]})[:2]
+    return any(
+        row["id"] == "live:" + report["report_id"] or (
+            row.get("conflict") and pair == voyage({"Vessel Name": row["vessel"], "Voyage": row["voyage"]})[:2])
+        for row in issues
+    )
 
 
 def _pending_reason(text):

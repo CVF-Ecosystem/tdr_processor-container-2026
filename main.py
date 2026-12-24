@@ -898,9 +898,10 @@ class App(ttkb.Window):  # type: ignore[misc]
                 root = (Path(output_dir) / "outputs").resolve()
                 root.mkdir(parents=True, exist_ok=True)
                 with output_store.output_lock(root):
-                    count, error = remember_import(root, {}, rejected_inputs, {}, skipped=len(rejected))
+                    to_check, error = remember_import(root, {}, rejected_inputs, {}, skipped=len(rejected))
                 self.after(0, finish, {"message": "Chưa nhập được tệp nào.", "processed_count": 0,
-                                      "review_count": count, "review_error": error})
+                                      "review_count": None if to_check is None else len({i["id"] for i in to_check}),
+                                      "review_error": error})
                 return
 
             processor = ReportProcessor(output_dir=Path(output_dir) / "outputs")

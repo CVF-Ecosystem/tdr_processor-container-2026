@@ -1,8 +1,10 @@
 """Desktop contract for an alternative Tk renderer and safe startup."""
 import json
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import openpyxl
 import pytest
 
 import main
@@ -192,3 +194,102 @@ def test_import_result_is_shown_and_recorded_before_a_store_problem():
     app.after.assert_called_once_with(100, app._reload_review)
     app._reload_review()
     app.review_window.reload_after_import.assert_called_once_with()
+
+
+def test_card_warns_only_for_the_reports_of_this_import(tmp_path, monkeypatch):
+    """Older calls waiting in the store must not turn a clean import amber, nor hide a doubtful one."""
+    from desktop_ui.main_view import card
+    from tests.test_batch_accounting import workbook
+    from tests.test_source_history import crane_report
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("old", "clean", "doubtful"):
+        (tmp_path / name).mkdir()
+    old, clean, doubtful = (tmp_path / name / (name + ".xlsx") for name in ("old", "clean", "doubtful"))
+    workbook(old, voyage="07S")  # No crane rows.
+    workbook(doubtful, voyage="03S")
+    crane_report(clean)
+
+    def imported(*paths):
+        result = main.ReportProcessor(output_dir=tmp_path / "outputs").process_tdr_files(
+            list(paths), confirm_review=lambda *_: True)
+        state = DesktopState().begin("manual").finish(result)
+        return result, state, card(state)
+
+    result, state, shown = imported(old)
+    assert state.phase == Phase.REVIEW and shown["lines"] == ["SAMPLE · 07S"]
+
+    result, state, shown = imported(clean)
+    assert result["data_warnings"] and state.review_total == 1  # The old call is still listed.
+    assert state.phase == Phase.IMPORTED and shown["kind"] == "ok" and not shown["buttons"]
+    assert state.message == "Đã nhập 1 tệp."
+
+    result, state, shown = imported(old, clean)
+    assert state.phase == Phase.UNCHANGED and shown["kind"] == ""
+
+    result, state, shown = imported(doubtful)
+    assert state.phase == Phase.REVIEW and shown["title"] == "Đã nhập 1 báo cáo, có số liệu cần đối chiếu"
+    assert shown["buttons"] == [("Mở Cần kiểm tra", "open_review")]
+
+
+def test_card_warns_when_a_crane_or_break_of_this_import_is_doubtful(tmp_path, monkeypatch):
+    """These appear in Cần kiểm tra only, not among the store warnings."""
+    from tests.test_corrections import data
+    from tests.test_source_history import crane_report
+
+    path, root, processor = data(tmp_path, monkeypatch)
+    clean = tmp_path / "clean.xlsx"
+    crane_report(clean)
+    with closing(openpyxl.load_workbook(clean)) as book:
+        book.active["E3"] = "02S"
+        book.save(clean)
+    monkeypatch.setattr("report_processor.history_warnings", lambda root: [])
+    result = processor.process_tdr_files([path, clean], confirm_review=lambda *_: True)
+    checks = {r["filename"]: r["needs_check"] for r in result["reports"]}
+    assert checks == {"sample.xlsx": True, "clean.xlsx": False}
+    assert DesktopState().finish(result).phase == Phase.REVIEW
+
+
+def test_card_warns_when_the_store_warnings_cannot_be_read(tmp_path, monkeypatch):
+    from tests.test_source_history import crane_report
+
+    monkeypatch.chdir(tmp_path)
+    crane_report(tmp_path / "clean.xlsx")
+    monkeypatch.setattr("report_processor.history_warnings", Mock(side_effect=OSError))
+    result = main.ReportProcessor(output_dir=tmp_path / "outputs").process_tdr_files(
+        [tmp_path / "clean.xlsx"], confirm_review=lambda *_: True)
+    assert result["processed_count"] == 1 and DesktopState().finish(result).phase == Phase.REVIEW
+    # Nothing new was imported, but the store still could not be verified.
+    result = main.ReportProcessor(output_dir=tmp_path / "outputs").process_tdr_files([tmp_path / "clean.xlsx"])
+    assert result["processed_count"] == 0 and DesktopState().finish(result).phase == Phase.REVIEW
+
+
+def test_card_warns_while_another_file_of_the_same_voyage_is_held(tmp_path, monkeypatch):
+    from tests.test_source_history import crane_report
+
+    monkeypatch.chdir(tmp_path)
+    held, clean = tmp_path / "held.xlsx", tmp_path / "clean.xlsx"
+    for path in (held, clean):
+        crane_report(path)
+    with closing(openpyxl.load_workbook(held)) as book:
+        book.active["E6"] = book.active["O5"].value  # Leaves when it arrives.
+        book.save(held)
+
+    def imported(path):
+        return DesktopState().finish(main.ReportProcessor(output_dir=tmp_path / "outputs").process_tdr_files(
+            [path], confirm_review=lambda *_: True))
+
+    assert len(imported(held).issues) == 1
+    state = imported(clean)
+    assert state.processed == 1 and not state.issues
+    assert state.phase == Phase.REVIEW and state.review_total == 1
+
+
+def test_card_names_the_doubtful_reports_of_a_large_import():
+    from desktop_ui.main_view import card
+
+    reports = [dict(filename=f"{n}.xlsx", vessel="DEMO", voyage=f"{n}S", report_id=str(n), needs_check=n > 2)
+               for n in range(6)]
+    shown = card(DesktopState().finish(dict(processed_count=6, reports=reports)))
+    assert shown["title"].startswith("Đã nhập 6 báo cáo")
+    assert shown["lines"] == ["DEMO · 3S", "DEMO · 4S", "và 1 báo cáo khác trong Cần kiểm tra"]
