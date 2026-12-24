@@ -1,0 +1,444 @@
+{
+  "version": "3.1.0",
+  "readAt": "2026-06-05T14:00:00",
+  "total": 5,
+  "unchanged": 0,
+  "kpi": 45,
+  "ops": [
+    "Hãng mẫu"
+  ],
+  "berths": [
+    "B-1"
+  ],
+  "ships": [
+    "TÀU MẪU 1",
+    "TÀU MẪU 2",
+    "TÀU MẪU 3",
+    "TÀU MẪU 4"
+  ],
+  "calls": [
+    {
+      "id": "demo-1",
+      "reportId": "demo-1",
+      "primary": true,
+      "source": "demo-1.xlsx",
+      "name": "TÀU MẪU 1",
+      "shipKey": "TÀU MẪU 1",
+      "voyage": "M01",
+      "op": "Hãng mẫu",
+      "berth": "B-1",
+      "atb": "2026-06-01T06:00:00",
+      "atd": "2026-06-01T13:00:00",
+      "stay": 7,
+      "gross": 5,
+      "net": 4,
+      "stop": 1,
+      "conts": 100,
+      "teu": 140,
+      "nmph": 25,
+      "gmph": 20,
+      "vmph": 14.29,
+      "craneCount": 2,
+      "cargo": {
+        "dis": {
+          "full": [
+            30,
+            15,
+            0
+          ],
+          "empty": [
+            5,
+            5,
+            0
+          ]
+        },
+        "load": {
+          "full": [
+            18,
+            14,
+            0
+          ],
+          "empty": [
+            5,
+            6,
+            0
+          ]
+        },
+        "shift": {
+          "full": [
+            2,
+            0,
+            0
+          ],
+          "empty": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "qcIssue": "",
+      "qc": [
+        {
+          "crane": "GC01",
+          "conts": 50,
+          "gross": 5,
+          "review": "",
+          "excluded": 0,
+          "net": 5,
+          "allStopped": 0.5,
+          "driving": 4.5
+        },
+        {
+          "crane": "GW02",
+          "conts": 50,
+          "gross": 5,
+          "review": "",
+          "excluded": 1,
+          "net": 4,
+          "allStopped": 1,
+          "driving": 4
+        }
+      ],
+      "delays": [
+        {
+          "crane": "GC01",
+          "group": 1,
+          "hours": 0.5,
+          "kind": "Sự cố cẩu QC"
+        },
+        {
+          "crane": "GW02",
+          "group": 2,
+          "hours": 1,
+          "kind": "Chờ hàng"
+        }
+      ],
+      "breaks": [
+        {
+          "side": "load",
+          "hours": 1,
+          "outside": 0,
+          "group": 2,
+          "kind": "",
+          "basis": "crane",
+          "from": "2026-06-01T09:00:00",
+          "to": "2026-06-01T10:00:00"
+        }
+      ],
+      "flags": [],
+      "wait": null,
+      "compare": false
+    },
+    {
+      "id": "demo-2",
+      "reportId": "demo-2",
+      "primary": true,
+      "source": "demo-2.xlsx",
+      "name": "TÀU MẪU 2",
+      "shipKey": "TÀU MẪU 2",
+      "voyage": "M02",
+      "op": "Hãng mẫu",
+      "berth": "B-1",
+      "atb": "2026-06-02T06:00:00",
+      "atd": "2026-06-02T13:00:00",
+      "stay": 7,
+      "gross": 5,
+      "net": 4,
+      "stop": 1,
+      "conts": 100,
+      "teu": 140,
+      "nmph": 25,
+      "gmph": 20,
+      "vmph": 14.29,
+      "craneCount": 2,
+      "cargo": {
+        "dis": {
+          "full": [
+            30,
+            15,
+            0
+          ],
+          "empty": [
+            5,
+            5,
+            0
+          ]
+        },
+        "load": {
+          "full": [
+            18,
+            14,
+            0
+          ],
+          "empty": [
+            5,
+            6,
+            0
+          ]
+        },
+        "shift": {
+          "full": [
+            3,
+            0,
+            0
+          ],
+          "empty": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "qcIssue": "",
+      "qc": [
+        {
+          "crane": "GC01",
+          "conts": 50,
+          "gross": 5,
+          "review": "",
+          "excluded": 0,
+          "net": 5,
+          "allStopped": 0.5,
+          "driving": 4.5
+        },
+        {
+          "crane": "GW02",
+          "conts": 50,
+          "gross": 5,
+          "review": "Tổng giờ ngưng không khớp chi tiết",
+          "excluded": null,
+          "net": null,
+          "allStopped": null,
+          "driving": null
+        }
+      ],
+      "delays": [
+        {
+          "crane": "GC01",
+          "group": 1,
+          "hours": 0.5,
+          "kind": "Sự cố cẩu QC"
+        },
+        {
+          "crane": "GW02",
+          "group": 2,
+          "hours": 1,
+          "kind": "Chờ hàng"
+        }
+      ],
+      "breaks": [
+        {
+          "side": "load",
+          "hours": 1,
+          "outside": 0,
+          "group": 2,
+          "kind": "Chờ hàng",
+          "basis": "code",
+          "from": "2026-06-02T09:00:00",
+          "to": "2026-06-02T10:00:00"
+        }
+      ],
+      "flags": [],
+      "wait": {
+        "hours": 1,
+        "why": "Chờ hàng",
+        "short": "Chờ hàng"
+      },
+      "compare": false
+    },
+    {
+      "id": "demo-3",
+      "reportId": "demo-3",
+      "primary": true,
+      "source": "demo-3.xlsx",
+      "name": "TÀU MẪU 3",
+      "shipKey": "TÀU MẪU 3",
+      "voyage": "M03",
+      "op": "Hãng mẫu",
+      "berth": "B-1",
+      "atb": "2026-06-03T06:00:00",
+      "atd": "2026-06-03T13:00:00",
+      "stay": 7,
+      "gross": 5,
+      "net": 4,
+      "stop": 1,
+      "conts": 100,
+      "teu": 140,
+      "nmph": 25,
+      "gmph": 20,
+      "vmph": 14.29,
+      "craneCount": null,
+      "cargo": null,
+      "qcIssue": "empty",
+      "qc": [],
+      "delays": [],
+      "breaks": [
+        {
+          "side": "load",
+          "hours": 1,
+          "outside": 0,
+          "group": 2,
+          "kind": "Chờ hàng",
+          "basis": "text",
+          "from": "2026-06-03T09:00:00",
+          "to": "2026-06-03T10:00:00"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "missing_qc",
+          "text": "Thiếu bảng QC",
+          "detail": "Chưa có bảng cẩu trong báo cáo."
+        }
+      ],
+      "wait": {
+        "hours": 1,
+        "why": "Chờ hàng",
+        "short": "Chờ hàng"
+      },
+      "compare": false
+    },
+    {
+      "id": "demo-4",
+      "reportId": "demo-4",
+      "primary": true,
+      "source": "demo-4.xlsx",
+      "name": "TÀU MẪU 4",
+      "shipKey": "TÀU MẪU 4",
+      "voyage": "M04",
+      "op": "Hãng mẫu",
+      "berth": "B-1",
+      "atb": "2026-06-04T06:00:00",
+      "atd": "2026-06-04T13:00:00",
+      "stay": 7,
+      "gross": 5,
+      "net": 4,
+      "stop": 1,
+      "conts": 100,
+      "teu": 140,
+      "nmph": 25,
+      "gmph": 20,
+      "vmph": 14.29,
+      "craneCount": 2,
+      "cargo": {
+        "dis": {
+          "full": [
+            30,
+            15,
+            0
+          ],
+          "empty": [
+            5,
+            5,
+            0
+          ]
+        },
+        "load": {
+          "full": [
+            18,
+            14,
+            0
+          ],
+          "empty": [
+            5,
+            6,
+            0
+          ]
+        },
+        "shift": {
+          "full": [
+            2,
+            0,
+            0
+          ],
+          "empty": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "qcIssue": "",
+      "qc": [
+        {
+          "crane": "GC01",
+          "conts": 50,
+          "gross": 5,
+          "review": "",
+          "excluded": 0,
+          "net": 5,
+          "allStopped": 0.5,
+          "driving": 4.5
+        },
+        {
+          "crane": "GW02",
+          "conts": 50,
+          "gross": 5,
+          "review": "",
+          "excluded": 1,
+          "net": 4,
+          "allStopped": 1,
+          "driving": 4
+        }
+      ],
+      "delays": [
+        {
+          "crane": "GC01",
+          "group": 1,
+          "hours": 0.5,
+          "kind": "Sự cố cẩu QC"
+        },
+        {
+          "crane": "GW02",
+          "group": 2,
+          "hours": 1,
+          "kind": "Chờ hàng"
+        }
+      ],
+      "breaks": [
+        {
+          "side": "load",
+          "hours": 1,
+          "outside": 0,
+          "group": null,
+          "kind": "",
+          "basis": "",
+          "from": "2026-06-04T09:00:00",
+          "to": "2026-06-04T10:00:00"
+        }
+      ],
+      "flags": [],
+      "wait": null,
+      "compare": false
+    }
+  ],
+  "held": [
+    {
+      "ship": "TÀU MẪU 5 · M05",
+      "file": "demo-5.xlsx",
+      "reason": "Thiếu ATD",
+      "next": "Kiểm tra giờ rời cầu trong Excel."
+    }
+  ],
+  "lastBatch": {
+    "at": "2026-06-05T14:00:00",
+    "processed": 4,
+    "skipped": 1,
+    "held": [
+      {
+        "ship": "TÀU MẪU 5 · M05",
+        "file": "demo-5.xlsx",
+        "reason": "Thiếu ATD",
+        "next": "Kiểm tra giờ rời cầu trong Excel."
+      }
+    ]
+  },
+  "events": [
+    {
+      "at": "2026-06-05T14:00:00",
+      "text": "Đã nhận 4 chuyến. Còn 1 tệp cần kiểm tra.",
+      "warn": true
+    }
+  ]
+}
