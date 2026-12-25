@@ -12,6 +12,7 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
+from utils.sqlite_uri import sqlite_uri
 
 DATABASE = "tdr_master.db"
 LOG = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ def _state(root):
     database = Path(root) / DATABASE
     if not database.is_file():
         return set(), {}
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(database.resolve(), "?mode=ro&immutable=1"), uri=True)) as conn:
         tables = {name for name, in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "_tdr_versions" not in tables:
             return set(), {}

@@ -14,6 +14,7 @@ import pandas as pd
 
 import config
 from utils.output_store import DATABASE, REPORTS
+from utils.sqlite_uri import sqlite_uri
 
 # Results of a calculation, not facts read from the form. A report stored under an
 # earlier formula holds other values here, or lacks the column, so they can neither
@@ -149,7 +150,7 @@ def _index(columns, rows, names, wide, outdated):
 def read_legacy_rows(root, names, outdated=()):
     """Read only once per batch. Keep multiplicity, ignore row and column order."""
     reports = {}
-    uri = (root / DATABASE).as_uri() + "?mode=ro&immutable=1"
+    uri = sqlite_uri(root / DATABASE, "?mode=ro&immutable=1")
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for book, sheet, table in REPORTS:

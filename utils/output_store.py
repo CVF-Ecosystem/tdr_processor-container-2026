@@ -20,6 +20,7 @@ import openpyxl
 
 import config
 from utils.own_excel import filename_counts
+from utils.sqlite_uri import sqlite_uri
 
 # Workbook, worksheet and corresponding CSV/SQLite name.
 REPORTS = (
@@ -110,7 +111,7 @@ def _recover_sqlite(root):
         raise OSError(INCOMPLETE)
     copied = False
     try:
-        with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=0)) as conn:
+        with closing(sqlite3.connect(sqlite_uri(db, "?mode=rw"), uri=True, timeout=0)) as conn:
             # Load the existing SQLite shared-memory index before switching lock mode.
             conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
             # Exclusive locking persists across the rollback and checkpoint.
@@ -194,7 +195,7 @@ def _recover_interrupted(root):
     if not _only_journal_header_changed(db, saved):
         raise OSError(INCOMPLETE)
     try:
-        with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=0)) as conn:
+        with closing(sqlite3.connect(sqlite_uri(db, "?mode=rw"), uri=True, timeout=0)) as conn:
             conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
             conn.execute("PRAGMA locking_mode=EXCLUSIVE")
             conn.execute("BEGIN IMMEDIATE")
@@ -341,7 +342,7 @@ def check_history(root):
         raise OSError(INCOMPLETE)
     # The writer publishes closed DB files. Reading legacy WAL-mode headers
     # must not create empty sidecars that would block the next save.
-    uri = db.resolve().as_uri() + "?mode=ro&immutable=1"
+    uri = sqlite_uri(db.resolve(), "?mode=ro&immutable=1")
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         return _history_rows(root, conn)
 

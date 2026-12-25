@@ -10,6 +10,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from core_processor import auto_process_input_folder, excel_candidates
+from utils.sqlite_uri import sqlite_uri
 
 
 def verify_exports(destination, expected):
@@ -24,7 +25,7 @@ def verify_exports(destination, expected):
         rows = book["Vessel Summary"].values
         column = next(rows).index("Filename")
         excel_names = Counter(row[column] for row in rows)
-    uri = (destination / "tdr_master.db").as_uri() + "?mode=ro"
+    uri = sqlite_uri(destination / "tdr_master.db", "?mode=ro")
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db_names = Counter(row[0] for row in db.execute("SELECT Filename FROM vessel_summary"))
     for label, names in (("CSV", csv_names), ("Excel", excel_names), ("SQLite", db_names)):

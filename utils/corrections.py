@@ -16,6 +16,7 @@ import openpyxl
 from utils.output_store import DATABASE, check_history, digest, output_lock
 from utils.report_versions import EDIT_CONFLICT, Versions, _connect, _tables, gs_reports, saved_at, voyage
 from utils.source_history import revision_differences
+from utils.sqlite_uri import sqlite_uri
 
 # Also needed when no report has yet been accepted. Never keep a second
 # workbook or a copy of the calculated reports in this file.
@@ -28,7 +29,7 @@ def _sources(root):
         return []
     if index.is_symlink():
         raise OSError("Đường dẫn danh sách kiểm tra không hợp lệ.")
-    with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as conn:
+    with closing(sqlite3.connect(sqlite_uri(index, "?mode=ro"), uri=True)) as conn:
         return conn.execute("SELECT path, sha, reason, vessel, voyage FROM inputs ORDER BY rowid").fetchall()
 
 
@@ -90,7 +91,7 @@ def ignored_sources(root):
     if (root / INDEX).is_file():
         if (root / INDEX).is_symlink():
             raise OSError("Đường dẫn danh sách kiểm tra không hợp lệ.")
-        with closing(sqlite3.connect((root / INDEX).as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(sqlite3.connect(sqlite_uri(root / INDEX, "?mode=ro"), uri=True)) as conn:
             if "ignored_inputs" in _tables(conn):
                 return {sha for sha, in conn.execute("SELECT sha FROM ignored_inputs")}
     return set()
@@ -101,7 +102,7 @@ def pending_sources(root, sources, registered, active_pairs):
     ignored = ignored_sources(root)
     accepted, observed = {}, {}
     if (root / INDEX).is_file():
-        with closing(sqlite3.connect((root / INDEX).as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(sqlite3.connect(sqlite_uri(root / INDEX, "?mode=ro"), uri=True)) as conn:
             if "accepted_reports" in _tables(conn):
                 accepted = dict(conn.execute("SELECT report_id, seen_at FROM accepted_reports"))
                 observed = dict(conn.execute("SELECT path, seen_at FROM inputs WHERE seen_at IS NOT NULL"))

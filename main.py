@@ -47,7 +47,7 @@ try:
     from utils.logger_setup import setup_logging, log_error_details, log_session_end  # noqa: F401
     from report_processor import ReportProcessor, include_rejections
     from utils import output_store
-    from utils.old_store import adopt
+    from utils.old_store import OldStoreInUse, adopt, left_behind
     from utils.desktop_state import DesktopState, Phase
     from utils.report_versions import formula_notice, outdated_count
     from utils.file_utils import is_file_locked, setup_project_directories
@@ -182,6 +182,7 @@ class App(ttkb.Window):  # type: ignore[misc]
         self.setup_logging()
         if self._check_store():
             self._show_formula_notice()
+            self._show_left_behind()
             self.after(150, self._load_review_count)
         self.after(100, self.process_log_queue)
         self.after(2000, self.check_watched_files)
@@ -230,12 +231,20 @@ class App(ttkb.Window):  # type: ignore[misc]
                     )))
                 return True
             message = ("Không thấy kho đã dùng. Tạm dừng nhập. Khôi phục nguyên thư mục outputs "
-                       "của bản cũ cạnh ứng dụng rồi thử lại.")
+                       "của bản cũ cạnh ứng dụng, rồi mở lại ứng dụng.")
+        except OldStoreInUse as exc:
+            message = str(exc)
         except OSError:
-            message = "Chưa kiểm tra được kho kết quả. Kiểm tra quyền ghi và đóng tệp đang mở rồi thử lại."
+            message = ("Chưa kiểm tra được kho kết quả. Kiểm tra quyền ghi và đóng tệp đang mở, "
+                       "rồi mở lại ứng dụng.")
         if self.desktop_state.phase != Phase.MISSING_STORE or self.desktop_state.message != message:
             self._publish(replace(self.desktop_state, phase=Phase.MISSING_STORE, message=message))
         return False
+
+    def _show_left_behind(self):
+        message = left_behind(self.output_dir, self.output_dir / "outputs")
+        if message and self.desktop_state.phase == Phase.READY:
+            self._publish(replace(self.desktop_state, message=message))
 
     def load_settings(self):
         self.overwrite_var = tk.BooleanVar(value=False)

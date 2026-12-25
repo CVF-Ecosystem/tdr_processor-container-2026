@@ -21,6 +21,7 @@ import pandas as pd
 
 from utils import output_store as store
 from utils.source_history import _row, _value
+from utils.sqlite_uri import sqlite_uri
 
 ISSUES_TABLE = "_tdr_history_issues"
 STATUS_COLUMN = "TDR Status"
@@ -120,7 +121,7 @@ def _snapshot(root):
         db = root / store.DATABASE
         if db.is_file():
             try:
-                conn = sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)
+                conn = sqlite3.connect(sqlite_uri(db, "?mode=ro&immutable=1"), uri=True)
                 if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                     raise sqlite3.DatabaseError("Invalid database")
                 tables = {

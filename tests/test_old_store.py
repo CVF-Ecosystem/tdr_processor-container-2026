@@ -1,7 +1,10 @@
 """A store written beside the application by releases up to 73dc052."""
 
 import sqlite3
+import subprocess
+import sys
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -14,6 +17,7 @@ from report_processor import ReportProcessor
 from utils import old_store, output_store
 from utils.desktop_state import DesktopState, Phase
 from utils.output_store import DATABASE, TARGETS, check_history
+from utils.sqlite_uri import sqlite_uri
 
 
 @pytest.fixture
@@ -108,11 +112,94 @@ def test_old_store_in_use_holds_imports_until_it_is_free(folder, monkeypatch):
     app = window(folder)
     try:
         assert not App._check_store(app) and app.desktop_state.phase == Phase.MISSING_STORE
+        assert app.desktop_state.message == old_store.IN_USE
     finally:
         writer.rollback()
         writer.close()
     assert App._check_store(app) and app.desktop_state.phase == Phase.READY
     assert "Đã đưa 3 chuyến" in app.desktop_state.message
+
+
+def notice(folder):
+    app = window(folder)
+    assert App._check_store(app)
+    App._show_left_behind(app)
+    return app.desktop_state.message
+
+
+def test_calls_left_in_the_old_store_are_announced_until_imported(folder):
+    proc = ReportProcessor(output_dir=folder / "outputs")
+    files = sorted((folder / "in").glob("*.xlsx"))
+    proc.process_tdr_files(files[:1])
+    before = content(folder)
+    assert notice(folder) == old_store.LEFT.format(2)
+    assert notice(folder) == old_store.LEFT.format(2) and content(folder) == before
+    proc.process_tdr_files(files)
+    assert "chưa có trong kho" not in notice(folder)
+
+
+def test_store_brought_in_or_renamed_later_is_not_announced(folder):
+    assert "Đã đưa 3 chuyến" in notice(folder)
+    assert "chưa có trong kho" not in notice(folder)
+    with sqlite3.connect(folder / "outputs" / DATABASE) as conn:
+        conn.execute("UPDATE vessel_summary SET Filename = 'renamed ' || Filename")
+    conn.close()
+    assert old_store.left_behind(folder, folder / "outputs") == ""
+    (folder / DATABASE).write_bytes(b"damaged" * 500)
+    assert old_store.left_behind(folder, folder / "outputs") == ""
+
+
+@pytest.mark.parametrize("mode", ["WAL", "DELETE"])
+def test_old_release_killed_while_writing_loses_nothing(folder, mode):
+    """WAL: the last committed row sits in the log only. DELETE: a half-written change must not count."""
+    script = """
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("PRAGMA journal_mode=" + sys.argv[2])
+conn.execute("PRAGMA cache_size=1")
+conn.execute("CREATE TABLE note(a)")
+conn.execute("INSERT INTO note VALUES(7)")
+conn.commit()
+if sys.argv[2] == "DELETE":
+    conn.execute("DELETE FROM vessel_summary")
+    conn.executemany("INSERT INTO note VALUES(?)", [("x" * 3000,)] * 50)
+os._exit(0)
+"""
+    subprocess.run([sys.executable, "-c", script, str(folder / DATABASE), mode], check=True)
+    side = "-wal" if mode == "WAL" else "-journal"
+    assert (folder / (DATABASE.name + side)).stat().st_size
+    before = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file() and p.suffix != ".db-shm"}
+    app = window(folder)
+    assert App._check_store(app)
+    after = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file() and p.suffix != ".db-shm"}
+    after.pop(".tdr-has-history", None)
+    assert after == before
+    if mode == "WAL":
+        assert "Đã đưa 3 chuyến" in app.desktop_state.message
+        with closing(sqlite3.connect(folder / "outputs" / DATABASE)) as conn:
+            assert conn.execute("SELECT a FROM note").fetchall() == [(7,)]
+    else:
+        assert app.desktop_state.message == old_store.UNREADABLE and not content(folder / "outputs")
+
+
+def test_database_address_on_a_network_share():
+    share = SimpleNamespace(as_uri=lambda: "file://server/share/TDR%20m%E1%BB%9Bi/tdr_master.db")
+    assert sqlite_uri(share, "?mode=ro") == "file:////server/share/TDR%20m%E1%BB%9Bi/tdr_master.db?mode=ro"
+    local = Path(__file__).resolve()
+    assert sqlite_uri(local) == local.as_uri()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows network paths")
+def test_imports_work_from_a_network_path(folder):
+    share = Path(f"//127.0.0.1/{folder.drive[0]}$") / folder.relative_to(folder.anchor)
+    if not share.exists():
+        pytest.skip("No administrative share on this machine")
+    assert "Đã đưa 3 chuyến" in notice(share)
+    files = sorted((share / "in").glob("*.xlsx"))
+    proc = ReportProcessor(output_dir=share / "outputs")
+    result = proc.process_tdr_files(files)
+    assert result["processed_count"] == 3 and not result.get("export_failed")
+    assert proc.process_tdr_files(files)["processed_count"] == 0
 
 
 def test_new_folder_without_any_store(tmp_path):

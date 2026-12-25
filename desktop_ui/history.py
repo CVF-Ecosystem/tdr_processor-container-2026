@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime
 from tkinter import ttk, Toplevel
 from .main_view import history_rows
+from utils.sqlite_uri import sqlite_uri
 
 
 class History:
@@ -15,7 +16,7 @@ class History:
         if not self.path.is_file() or self.path.is_symlink():
             return []
         try:
-            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=.2)) as db:
+            with closing(sqlite3.connect(sqlite_uri(self.path, "?mode=ro"), uri=True, timeout=.2)) as db:
                 return db.execute("SELECT at, name, result, tone FROM imports ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         except sqlite3.Error:
             logging.warning("Không đọc được lịch sử nhập.")

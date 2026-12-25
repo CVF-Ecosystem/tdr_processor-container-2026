@@ -31,7 +31,7 @@ CASES = {
     "mat-thu-muc": replace(BASE, phase=Phase.MISSING_FOLDER, watching=True, folder_missing=True,
                            message="Không thấy thư mục data_input."),
     "mat-kho": replace(BASE, phase=Phase.MISSING_STORE, review_total=None, message=(
-        "Không thấy kho đã dùng. Khôi phục nguyên thư mục outputs của bản cũ cạnh ứng dụng rồi thử lại.")),
+        "Không thấy kho đã dùng. Khôi phục nguyên thư mục outputs của bản cũ cạnh ứng dụng, rồi mở lại ứng dụng.")),
     "tinh-cu": replace(BASE, formula_notice="3 chuyến tính theo cách cũ. Chọn lại các tệp Excel gốc để tính lại."),
 }
 

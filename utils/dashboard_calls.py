@@ -17,6 +17,7 @@ from utils.report_versions import voyage as voyage_identity, REVISION, REVISION_
 from utils.qc_times import crane_key
 from utils.report_review import date_checks
 from utils.report_versions import NO_QC, REVIEW, _tables, gs_only
+from utils.sqlite_uri import sqlite_uri
 
 _NUMBERS = {
     "stay": "Portstay (hrs)", "gross": "Gross Working (hrs)", "stop": "Break time (hrs)",
@@ -86,7 +87,7 @@ def _cargo(rows):
 
 def read_only(path):
     # A closed WAL-mode database must not acquire -wal or -shm files on open.
-    uri = path.resolve().as_uri() + "?mode=ro"
+    uri = sqlite_uri(path.resolve(), "?mode=ro")
     if not any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-journal")):
         uri += "&immutable=1"
     return sqlite3.connect(uri, uri=True)

@@ -20,6 +20,7 @@ import config
 from utils import plain_xml
 from utils.output_store import DATABASE, REPORTS, digest
 from utils.saved_edits import waiting
+from utils.sqlite_uri import sqlite_uri
 
 EDIT_CONFLICT = "Chuyến đã sửa trong ứng dụng."
 STATUS = "TDR Status"
@@ -77,7 +78,7 @@ def _unrecorded_id(row):
 
 
 def _connect(root):
-    conn = sqlite3.connect((Path(root) / DATABASE).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    conn = sqlite3.connect(sqlite_uri((Path(root) / DATABASE).resolve(), "?mode=ro&immutable=1"), uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
