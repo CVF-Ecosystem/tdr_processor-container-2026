@@ -4,7 +4,7 @@
 
 **[Bắt đầu ở đây](#bắt-đầu)**
 
-![Trang Tổng quan trên dữ liệu mẫu: số chuyến tàu, sản lượng, năng suất trung bình, giờ nằm cầu, giờ ngưng làm hàng và danh sách tàu cập cầu gần đây](docs/images/tong-quan-du-lieu-mau.png)
+![Trang Tổng quan trên dữ liệu mẫu: lần nhập gần nhất, số chuyến tàu, sản lượng, năng suất trung bình, giờ nằm cầu, giờ ngưng làm hàng và danh sách tàu cập cầu gần đây](docs/images/tong-quan-du-lieu-mau.png)
 
 *Giao diện web mới, chạy trên dữ liệu mẫu tự tạo (tàu DEMO), không phải số thật. Nút trong ứng dụng hiện vẫn mở giao diện cũ: xem [cách mở giao diện mới](#mở-giao-diện-mới).*
 
