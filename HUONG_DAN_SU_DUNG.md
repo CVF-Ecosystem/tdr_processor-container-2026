@@ -1,6 +1,6 @@
 # Hướng Dẫn Sử Dụng TDR Processor
 
-**Phiên bản ứng dụng:** v3.2.1  
+**Phiên bản ứng dụng:** v3.2.2  
 **Cập nhật:** 25/12/2026  
 **Đối tượng:** Người dùng cuối vận hành xử lý file TDR
 
@@ -253,7 +253,7 @@ Trong GUI:
 
 1. Mở **Cài đặt**.
 2. Nhập SMTP server, port, email/user và password.
-3. Nhấn **Gửi thử** để kiểm tra. Nút này chỉ thử đăng nhập máy chủ thư, chưa gửi thư nào.
+3. Điền **Người nhận** rồi nhấn **Gửi thử**. Ứng dụng gửi một thư thử tới địa chỉ đó và báo kết quả cạnh nút **Lưu**. Tài khoản đã lưu thì không cần nhập lại mật khẩu.
 4. Nhấn **Lưu**.
 
 Password không được lưu trực tiếp vào file `.env` hoặc file cấu hình thường.

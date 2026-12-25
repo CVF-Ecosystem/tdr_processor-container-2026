@@ -462,7 +462,7 @@ send_notification_email_with_config()
   ├─▶ Load SMTPConfig from environment
   │
   ├─▶ Validate credentials exist
-  │   └─ TDR_SMTP_USER, TDR_SMTP_PASS must be set
+  │   └─ TDR_SMTP_USER, TDR_SMTP_PASSWORD must be set
   │
 ├─▶ Validate parameters
   │   ├─ validate_email(recipient)

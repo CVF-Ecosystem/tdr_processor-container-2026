@@ -101,7 +101,7 @@ Hướng dẫn đầy đủ: [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md).
 
 ### Chạy từ mã nguồn
 
-Phiên bản ứng dụng 3.2.1. Cần Python 3.11 trở lên.
+Phiên bản ứng dụng 3.2.2. Cần Python 3.11 trở lên.
 
 ```bash
 pip install -r requirements.txt

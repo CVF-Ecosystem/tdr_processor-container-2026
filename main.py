@@ -54,7 +54,7 @@ try:
     from utils.dashboard_process import DashboardProcess, DashboardStartupError
     from utils.watcher import Watcher, file_version, is_report_file
     from utils.scheduler import TaskScheduler, normalize_time
-    from utils.email_notifier import send_notification_email
+    from utils.email_notifier import send_notification_email, send_test_email
     from utils.input_validator import (
         validate_email,
         validate_excel_file,
@@ -66,7 +66,6 @@ try:
         get_smtp_credentials,
         delete_smtp_credentials,
         has_stored_credentials,
-        test_smtp_connection,
     )
 except ImportError as e:
     messagebox.showerror(
@@ -164,6 +163,7 @@ class App(ttkb.Window):  # type: ignore[misc]
         self._state_listener = None
         self._mail_events = queue.Queue()
         self._mail_version = 0
+        self._mail_test = False
         self.log_queue: queue.Queue = queue.Queue()
         self.processor_thread: Optional[threading.Thread] = None
         self.watcher: Optional[Watcher] = None
@@ -618,43 +618,43 @@ class App(ttkb.Window):  # type: ignore[misc]
                 var.set(self._settings_snapshot[key])
 
         self.settings_box = open_settings(self, values, dict(
-            save=self.apply_settings, cancel=cancel, test_mail=self._test_smtp_connection,
+            save=self.apply_settings, cancel=cancel, test_mail=self._send_test_mail,
             clear_credentials=self._clear_smtp_credentials,
         ), credentials_saved=self._credentials_configured)
         self.settings_window = self.settings_box.window
         self.settings_window.grab_set()
 
-    def _test_smtp_connection(self):
-        """Test SMTP connection with current credentials."""
-        smtp_user = self.smtp_user_var.get().strip()
-        smtp_pass = self.smtp_pass_var.get()
-        smtp_server = self.smtp_server_var.get().strip()
-
-        try:
-            smtp_port = int(self.smtp_port_var.get())
-        except ValueError:
-            messagebox.showerror(
-                "Error", "Invalid SMTP port", parent=self.settings_window or self
-            )
+    def _send_test_mail(self):
+        """Send one message with what the form shows, or with the stored account when it is blank."""
+        if self._mail_test:
+            self.settings_box.show_note("Đang gửi thư thử…")
             return
+        box, results = self.settings_box, queue.Queue()
+        user, password = self.smtp_user_var.get().strip(), self.smtp_pass_var.get()
+        form = (self.smtp_server_var.get().strip(), self.smtp_port_var.get().strip())
+        recipient = self.recipient_email_var.get().strip()
 
-        if not all([smtp_user, smtp_pass, smtp_server]):
-            messagebox.showwarning(
-                "Warning",
-                "Please fill in SMTP User, Password and Server",
-                parent=self.settings_window or self,
-            )
-            return
+        def send():
+            try:
+                account = (user, password) if user or password else get_smtp_credentials() or ("", "")
+                results.put(send_test_email(*form, *account, recipient))
+            except Exception as exc:
+                logging.warning("[Email] Không gửi được thư thử: %s", type(exc).__name__)
+                results.put((False, "Chưa gửi được thư thử. Kiểm tra lại các ô rồi thử lại."))
 
-        success, message = test_smtp_connection(
-            smtp_server, smtp_port, smtp_user, smtp_pass
-        )
-        if success:
-            messagebox.showinfo("Success", message, parent=self.settings_window or self)
-        else:
-            messagebox.showerror(
-                "Connection Failed", message, parent=self.settings_window or self
-            )
+        def check():
+            if results.empty():
+                self.after(150, check)
+                return
+            self._mail_test = False
+            sent, text = results.get_nowait()
+            if box.window.winfo_exists():
+                box.show_note(text, good=True) if sent else box.show_error(text)
+
+        self._mail_test = True
+        box.show_note("Đang gửi thư thử…")
+        threading.Thread(target=send, daemon=True).start()
+        self.after(150, check)
 
     def _clear_smtp_credentials(self):
         if messagebox.askyesno("Xóa tài khoản gửi thư", "Xóa tài khoản đã lưu trên máy này?",
@@ -666,7 +666,7 @@ class App(ttkb.Window):  # type: ignore[misc]
             self.smtp_user_var.set("")
             self.smtp_pass_var.set("")
             self._settings_snapshot.update(smtp_user="", smtp_pass="")
-            self.settings_box.show_error("Đã xóa tài khoản.")
+            self.settings_box.show_note("Đã xóa tài khoản.", good=True)
 
     def apply_settings(self):
         try:
@@ -689,13 +689,11 @@ class App(ttkb.Window):  # type: ignore[misc]
                     smtp_port_int = int(smtp_port_str)
                 except (ValueError, TypeError):
                     raise ValueError("Cổng SMTP phải là số.")
-                port_valid, port_error = validate_smtp_port(smtp_port_int)
-                if not port_valid:
-                    raise ValueError(f"Cổng SMTP không hợp lệ. {port_error}")
+                if not validate_smtp_port(smtp_port_int)[0]:
+                    raise ValueError("Cổng SMTP chưa đúng. Thường là 587 hoặc 465.")
 
-                email_valid, email_error = validate_email(recipient_email)
-                if not email_valid:
-                    raise ValueError(f"Địa chỉ nhận thư không hợp lệ. {email_error}")
+                if not validate_email(recipient_email)[0]:
+                    raise ValueError("Địa chỉ nhận thư chưa đúng. Ví dụ ten@congty.com.")
 
                 # Check for credentials in secure storage or session
                 creds = get_smtp_credentials()
@@ -752,7 +750,7 @@ class App(ttkb.Window):  # type: ignore[misc]
             return
         if self.processor_thread and self.processor_thread.is_alive():
             messagebox.showwarning(
-                "Processing", "Another process is already running. Please wait."
+                "Đang nhập báo cáo", "Đợi lần nhập này xong rồi nhập tiếp."
             )
             return
 
@@ -1079,7 +1077,7 @@ class App(ttkb.Window):  # type: ignore[misc]
         if output_path.exists():
             os.startfile(output_path)
         else:
-            messagebox.showerror("Error", f"Folder does not exist: {output_path}")
+            messagebox.showerror("Chưa có thư mục kết quả", f"Không thấy {output_path}. Nhập một báo cáo trước.")
 
     def set_gui_state(self, processing: bool):
         if self._state_listener:

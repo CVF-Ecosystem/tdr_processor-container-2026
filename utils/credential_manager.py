@@ -19,6 +19,10 @@ SERVICE_NAME = "TDR_Processor"
 SMTP_USER_KEY = "smtp_user"
 SMTP_PASS_KEY = "smtp_pass"
 
+USER_VARIABLE = "TDR_SMTP_USER"
+PASSWORD_VARIABLE = "TDR_SMTP_PASSWORD"
+OLD_PASSWORD_VARIABLE = "TDR_SMTP_PASS"  # name documented before 3.2.2, still read
+
 # Try to import keyring, but don't fail if not available
 try:
     import keyring
@@ -27,6 +31,11 @@ try:
 except ImportError:
     KEYRING_AVAILABLE = False
     logging.warning("keyring library not available. Using environment variables only.")
+
+
+def environment_password() -> str:
+    """The mail password from the environment, under its current or its earlier name."""
+    return os.getenv(PASSWORD_VARIABLE) or os.getenv(OLD_PASSWORD_VARIABLE) or ""
 
 
 def save_smtp_credentials(smtp_user: str, smtp_pass: str) -> bool:
@@ -56,8 +65,8 @@ def save_smtp_credentials(smtp_user: str, smtp_pass: str) -> bool:
             return True
         else:
             # Fallback: Set environment variables (session only)
-            os.environ["TDR_SMTP_USER"] = smtp_user
-            os.environ["TDR_SMTP_PASS"] = smtp_pass
+            os.environ[USER_VARIABLE] = smtp_user
+            os.environ[PASSWORD_VARIABLE] = smtp_pass
             logging.info("SMTP credentials set for current session (env vars)")
             return True
     except Exception as e:
@@ -70,15 +79,15 @@ def get_smtp_credentials() -> Optional[Tuple[str, str]]:
     Retrieve SMTP credentials securely.
 
     Checks in order:
-    1. Environment variables (TDR_SMTP_USER, TDR_SMTP_PASS)
+    1. Environment variables (TDR_SMTP_USER, TDR_SMTP_PASSWORD)
     2. Windows Credential Manager (keyring)
 
     Returns:
         Tuple of (smtp_user, smtp_pass) if found, None otherwise
     """
     # First check environment variables (highest priority - allows override)
-    env_user = os.getenv("TDR_SMTP_USER")
-    env_pass = os.getenv("TDR_SMTP_PASS")
+    env_user = os.getenv(USER_VARIABLE)
+    env_pass = environment_password()
 
     if env_user and env_pass:
         return (env_user, env_pass)
@@ -108,10 +117,8 @@ def delete_smtp_credentials() -> bool:
     """
     try:
         # Clear environment variables
-        if "TDR_SMTP_USER" in os.environ:
-            del os.environ["TDR_SMTP_USER"]
-        if "TDR_SMTP_PASS" in os.environ:
-            del os.environ["TDR_SMTP_PASS"]
+        for name in (USER_VARIABLE, PASSWORD_VARIABLE, OLD_PASSWORD_VARIABLE):
+            os.environ.pop(name, None)
 
         # Clear keyring
         if KEYRING_AVAILABLE:
@@ -150,7 +157,7 @@ def get_credential_storage_info() -> str:
         Uses platform-appropriate terminology (keyring supports Windows
         Credential Manager, macOS Keychain, and Linux Secret Service).
     """
-    if os.getenv("TDR_SMTP_USER") and os.getenv("TDR_SMTP_PASS"):
+    if os.getenv(USER_VARIABLE) and environment_password():
         return "Environment Variables"
 
     if KEYRING_AVAILABLE:
@@ -161,37 +168,3 @@ def get_credential_storage_info() -> str:
             pass
 
     return "Not Configured"
-
-
-def test_smtp_connection(
-    smtp_server: str, smtp_port: int, smtp_user: str, smtp_pass: str
-) -> Tuple[bool, str]:
-    """
-    Test SMTP connection with provided credentials.
-
-    Does NOT save credentials - only tests the connection.
-
-    Args:
-        smtp_server: SMTP server hostname
-        smtp_port: SMTP port
-        smtp_user: Username to test
-        smtp_pass: Password to test
-
-    Returns:
-        Tuple of (success: bool, message: str)
-    """
-    import smtplib
-
-    try:
-        with smtplib.SMTP(smtp_server, smtp_port, timeout=10) as server:
-            server.starttls()
-            server.login(smtp_user, smtp_pass)
-        return (True, "Connection successful! Credentials are valid.")
-    except smtplib.SMTPAuthenticationError:
-        return (False, "Authentication failed. Check username/password.")
-    except smtplib.SMTPConnectError:
-        return (False, f"Cannot connect to {smtp_server}:{smtp_port}")
-    except smtplib.SMTPException as e:
-        return (False, f"SMTP error: {str(e)[:50]}")
-    except Exception as e:
-        return (False, f"Connection error: {type(e).__name__}")

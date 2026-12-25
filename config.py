@@ -60,7 +60,7 @@ class ApplicationConfig:
 
     TITLE: str = "TDR Processor"
     VERSION: str = (
-        "3.2.1"  # Canonical version — imported by api.py and dashboard_api.py
+        "3.2.2"  # Canonical version — imported by api.py and dashboard_api.py
     )
     LOG_FILENAME: str = "tdr_processor.log"
     LOG_LEVEL: str = "DEBUG"
@@ -371,7 +371,7 @@ class SMTPConfig:
             server=os.getenv("TDR_SMTP_SERVER", "localhost"),
             port=int(os.getenv("TDR_SMTP_PORT", "587")),
             username=os.getenv("TDR_SMTP_USER", ""),
-            password=os.getenv("TDR_SMTP_PASSWORD", ""),
+            password=os.getenv("TDR_SMTP_PASSWORD") or os.getenv("TDR_SMTP_PASS", ""),  # second: earlier name
             use_tls=os.getenv("TDR_SMTP_USE_TLS", "true").lower() == "true",
             timeout=int(os.getenv("TDR_SMTP_TIMEOUT", "10")),
         )

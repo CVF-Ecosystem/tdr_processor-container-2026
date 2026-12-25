@@ -57,21 +57,21 @@ Credentials should ALWAYS be loaded from environment variables.
 #### Windows (Command Prompt)
 ```cmd
 set TDR_SMTP_USER=your-email@gmail.com
-set TDR_SMTP_PASS=your-app-password
+set TDR_SMTP_PASSWORD=your-app-password
 python main.py
 ```
 
 #### Windows (PowerShell)
 ```powershell
 $env:TDR_SMTP_USER="your-email@gmail.com"
-$env:TDR_SMTP_PASS="your-app-password"
+$env:TDR_SMTP_PASSWORD="your-app-password"
 python main.py
 ```
 
 #### Linux/macOS (Bash/Zsh)
 ```bash
 export TDR_SMTP_USER="your-email@gmail.com"
-export TDR_SMTP_PASS="your-app-password"
+export TDR_SMTP_PASSWORD="your-app-password"
 python main.py
 ```
 
@@ -81,7 +81,7 @@ Create `run_tdr.bat`:
 @echo off
 setlocal
 set TDR_SMTP_USER=your-email@gmail.com
-set TDR_SMTP_PASS=your-app-password
+set TDR_SMTP_PASSWORD=your-app-password
 python main.py
 pause
 ```
@@ -89,7 +89,7 @@ pause
 #### Docker/Container Environment
 ```dockerfile
 ENV TDR_SMTP_USER=your-email@gmail.com
-ENV TDR_SMTP_PASS=your-app-password
+ENV TDR_SMTP_PASSWORD=your-app-password
 ```
 
 #### Systemd Service
@@ -101,7 +101,7 @@ User=tdr
 WorkingDirectory=/opt/tdr-processor
 ExecStart=/usr/bin/python main.py
 Environment="TDR_SMTP_USER=your-email@gmail.com"
-Environment="TDR_SMTP_PASS=your-app-password"
+Environment="TDR_SMTP_PASSWORD=your-app-password"
 Restart=on-failure
 
 [Install]
@@ -122,7 +122,7 @@ WantedBy=multi-user.target
 3. **Configure TDR Processor**
    ```
    TDR_SMTP_USER=your-email@gmail.com
-   TDR_SMTP_PASS=xyzw abcd efgh ijkl  (16-character app password, spaces removed)
+   TDR_SMTP_PASSWORD=xyzw abcd efgh ijkl  (16-character app password, spaces removed)
    ```
 
 4. **SMTP Settings in Application**
@@ -139,7 +139,7 @@ WantedBy=multi-user.target
 2. **Configure TDR Processor**
    ```
    TDR_SMTP_USER=your-email@yourcompany.com
-   TDR_SMTP_PASS=your-office-password
+   TDR_SMTP_PASSWORD=your-office-password
    ```
 
 3. **SMTP Settings in Application**
@@ -157,7 +157,7 @@ WantedBy=multi-user.target
 2. **Configure TDR Processor**
    ```
    TDR_SMTP_USER=your-username
-   TDR_SMTP_PASS=your-password
+   TDR_SMTP_PASSWORD=your-password
    ```
 
 3. **SMTP Settings in Application**
@@ -511,7 +511,7 @@ If you discover a security vulnerability, please report it responsibly:
 1. Go to https://myaccount.google.com/apppasswords
 2. Select "Mail" and "Windows Computer"
 3. Generate a 16-character password
-4. Use that in TDR_SMTP_PASS
+4. Use that in TDR_SMTP_PASSWORD
 
 ### Q: Is .env file committed to version control?
 
@@ -522,7 +522,7 @@ If you discover a security vulnerability, please report it responsibly:
 
 ### Q: What if I don't want to use email notifications?
 
-**A:** Just leave TDR_SMTP_USER and TDR_SMTP_PASS unset:
+**A:** Just leave TDR_SMTP_USER and TDR_SMTP_PASSWORD unset:
 - Email sending will be skipped
 - No error messages
 - Application runs normally
@@ -547,7 +547,7 @@ If you discover a security vulnerability, please report it responsibly:
 **A:** Immediately:
 1. Change password in email provider
 2. Reset app-specific password if using Gmail
-3. Update TDR_SMTP_PASS environment variable
+3. Update TDR_SMTP_PASSWORD environment variable
 4. Check logs for unauthorized access
 5. Review recent emails from suspicious sources
 

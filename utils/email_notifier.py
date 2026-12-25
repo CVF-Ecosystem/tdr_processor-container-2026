@@ -13,10 +13,12 @@ Features:
 
 import smtplib
 import os
+import socket
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import logging
 from typing import Optional
+from .credential_manager import environment_password
 from .input_validator import validate_email, validate_smtp_server, validate_smtp_port
 
 
@@ -27,7 +29,7 @@ def get_smtp_credentials() -> Optional[tuple]:
     Credentials should never be hardcoded or stored in configuration files.
     This function loads them from environment:
     - TDR_SMTP_USER: SMTP username (typically email address)
-    - TDR_SMTP_PASS: SMTP password or app-specific password
+    - TDR_SMTP_PASSWORD: SMTP password or app-specific password
 
     Returns:
         Tuple of (smtp_user, smtp_pass) if both present, None if either missing
@@ -40,22 +42,73 @@ def get_smtp_credentials() -> Optional[tuple]:
     Example:
         >>> # Set environment variables before running application:
         >>> # export TDR_SMTP_USER="user@gmail.com"
-        >>> # export TDR_SMTP_PASS="app_specific_password"
+        >>> # export TDR_SMTP_PASSWORD="app_specific_password"
         >>> creds = get_smtp_credentials()
         >>> if creds:
         ...     user, password = creds
     """
     smtp_user = os.getenv("TDR_SMTP_USER")
-    smtp_pass = os.getenv("TDR_SMTP_PASS")
+    smtp_pass = environment_password()
 
     if not smtp_user or not smtp_pass:
         logging.warning(
             "SMTP credentials not found in environment variables. "
-            "Please set TDR_SMTP_USER and TDR_SMTP_PASS."
+            "Please set TDR_SMTP_USER and TDR_SMTP_PASSWORD."
         )
         return None
 
     return (smtp_user, smtp_pass)
+
+
+def _deliver(server, port, user, password, recipient, subject, body):
+    """Send one message or raise."""
+    message = MIMEMultipart()
+    message["From"] = user
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.attach(MIMEText(body, "plain", "utf-8"))
+    # Port 465 is encrypted from the first byte. The others switch to TLS.
+    connect = smtplib.SMTP_SSL if port == 465 else smtplib.SMTP
+    with connect(server, port, timeout=10) as smtp:
+        if port != 465:
+            smtp.starttls()
+        smtp.login(user, password)
+        smtp.sendmail(user, recipient, message.as_string())
+
+
+def send_test_email(server, port, user, password, recipient) -> tuple:
+    """Send a trial message. Returns (sent, what to tell the user in Vietnamese)."""
+    if not validate_email(recipient)[0]:
+        return False, "Địa chỉ người nhận chưa đúng. Kiểm tra ô Người nhận."
+    if not validate_smtp_server(server)[0]:
+        return False, "Tên máy chủ chưa đúng. Kiểm tra ô Máy chủ gửi thư."
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        port = 0
+    if not validate_smtp_port(port)[0]:
+        return False, "Cổng chưa đúng. Thường là 587 hoặc 465."
+    if not user or not password:
+        return False, "Điền đủ Tài khoản và Mật khẩu rồi gửi thử."
+    try:
+        _deliver(server, port, user, password, recipient, "[TDR] Thư thử",
+                 "Đây là thư thử từ ứng dụng Báo cáo tàu TDR. Nhận được thư này nghĩa là cài đặt gửi thư đã đúng.")
+        return True, f"Đã gửi thư thử tới {recipient}. Mở hộp thư để kiểm tra."
+    except smtplib.SMTPAuthenticationError:
+        text = "Sai tài khoản hoặc mật khẩu. Gmail phải dùng mật khẩu ứng dụng."
+    except smtplib.SMTPRecipientsRefused:
+        text = "Máy chủ không nhận địa chỉ này. Kiểm tra ô Người nhận."
+    except socket.gaierror:
+        text = "Không tìm thấy máy chủ gửi thư. Kiểm tra tên máy chủ và mạng."
+    except (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected):
+        text = "Máy chủ ngắt kết nối. Kiểm tra ô Cổng, thường là 587 hoặc 465."
+    except smtplib.SMTPException as exc:
+        logging.warning("[Email] Trial message failed: %s", type(exc).__name__)
+        text = "Máy chủ gửi thư từ chối. Hỏi người quản lý hộp thư."
+    except OSError as exc:
+        logging.warning("[Email] Trial message failed: %s", type(exc).__name__)
+        text = "Không nối được máy chủ gửi thư. Kiểm tra ô Cổng và mạng."
+    return False, text
 
 
 def send_notification_email(
@@ -126,23 +179,7 @@ def send_notification_email(
         # Log only non-sensitive information
         logging.info("[Email] Preparing to send email notification")
 
-        # Create message
-        message = MIMEMultipart()
-        message["From"] = smtp_user
-        message["To"] = recipient_email
-        message["Subject"] = subject
-        message.attach(MIMEText(body, "plain", "utf-8"))
-
-        # Create SMTP connection with TLS security
-        # Use context manager to ensure proper connection cleanup
-        with smtplib.SMTP(smtp_server, smtp_port, timeout=10) as server:
-            server.starttls()  # Upgrade connection to TLS
-
-            # SECURITY: Don't log credentials
-            server.login(smtp_user, smtp_pass)
-
-            # Send email
-            server.sendmail(smtp_user, recipient_email, message.as_string())
+        _deliver(smtp_server, smtp_port, smtp_user, smtp_pass, recipient_email, subject, body)
 
         # Log success without sensitive information
         logging.info("[Email] Email notification sent successfully")

@@ -61,7 +61,7 @@ def build(case="san-sang", root=None):
             dict(filename=files[0].name, vessel="DEMO SILVER COAST", voyage="2629S")]))))
 
     def settings():
-        box = open_settings(root, values, dict(save=lambda: box.close(), test_mail=lambda: box.show_error(
+        box = open_settings(root, values, dict(save=lambda: box.close(), test_mail=lambda: box.show_note(
             "Bản xem thử không gửi thư."), clear_credentials=lambda: None), credentials_saved=True)
         root.settings = box
 

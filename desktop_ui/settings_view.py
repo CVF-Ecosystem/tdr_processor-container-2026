@@ -26,8 +26,9 @@ class SettingsView:
         T.SoftButton(foot, "Hủy", self.cancel).pack(side="right", padx=(0, px(6)), pady=px(2))
         T.SoftButton(foot, "Lưu", lambda: self._call("save"), "main", width=92).pack(side="right", pady=px(2))
         self.error = T.Label(foot, bg=T.HEAD, fg=T.BAD, font=T.font(10, "bold"), anchor="w", justify="left",
-                              wraplength=px(300))
+                              wraplength=px(240))
         self.error.pack(side="left", fill="x", expand=True, padx=px(12))
+        self.error.bind("<Configure>", lambda e: self.error.configure(wraplength=max(e.width - px(4), px(80))))
 
         canvas = T.Canvas(win, bg=T.BG, highlightthickness=0)
         bar = tk.Scrollbar(win, command=canvas.yview)
@@ -103,7 +104,11 @@ class SettingsView:
 
     def show_error(self, text):
         """Say what to correct beside Lưu, in place of a dialog."""
-        self.error.configure(text=text)
+        self.error.configure(text=text, fg=T.BAD)
+
+    def show_note(self, text, good=False):
+        """Say what is going on or went well, in the same place."""
+        self.error.configure(text=text, fg=T.GOOD if good else T.INK)
 
     def cancel(self):
         if not self._call("cancel"):

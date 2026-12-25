@@ -1,6 +1,7 @@
 # TDR Processor Plugins
 
-This directory contains custom extractor plugins for non-standard TDR file formats.
+This directory is reserved for custom extractor plugins for non-standard TDR file formats.
+The import does not use them yet: see [Plugin Loading](#plugin-loading).
 
 ## Creating a Plugin
 
@@ -78,6 +79,8 @@ Your extractor inherits from `BaseExtractor` which provides:
 
 ## Plugin Loading
 
-Plugins are automatically discovered and loaded when the application starts.
-The plugin with the first matching `SUPPORTED_PATTERNS` is used for each file.
-If no plugin matches, the default `DataExtractor` is used.
+**The import does not use plugins yet.** `utils/plugin_loader.py` can find and load them,
+but nothing in the application calls it, so every report is read by the default `DataExtractor`.
+A file placed here has no effect until the import is connected to the loader.
+
+When the loader is called, the first plugin whose `SUPPORTED_PATTERNS` match a file is chosen for it.
