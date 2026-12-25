@@ -60,7 +60,7 @@ class ApplicationConfig:
 
     TITLE: str = "TDR Processor"
     VERSION: str = (
-        "3.1.0"  # Canonical version — imported by api.py and dashboard_api.py
+        "3.2.0"  # Canonical version — imported by api.py and dashboard_api.py
     )
     LOG_FILENAME: str = "tdr_processor.log"
     LOG_LEVEL: str = "DEBUG"

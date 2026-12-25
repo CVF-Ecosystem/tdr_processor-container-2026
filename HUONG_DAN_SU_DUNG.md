@@ -1,7 +1,7 @@
 # Hướng Dẫn Sử Dụng TDR Processor
 
-**Phiên bản ứng dụng:** v3.1.0  
-**Cập nhật:** 18/06/2026  
+**Phiên bản ứng dụng:** v3.2.0  
+**Cập nhật:** 25/12/2026  
 **Đối tượng:** Người dùng cuối vận hành xử lý file TDR
 
 ---
@@ -27,8 +27,8 @@ TDR Processor dùng để đọc file Excel TDR, trích xuất dữ liệu tàu/
 1. Mở thư mục chứa `TDR_Processor.exe`.
 2. Double-click `TDR_Processor.exe`.
 3. Nhấn **Chọn tệp** để chọn file TDR Excel.
-4. Nhấn **Process** để xử lý.
-5. Xem kết quả trong thư mục `outputs/`.
+4. Ứng dụng nhập ngay sau khi chọn. Đọc thẻ kết quả ở giữa cửa sổ.
+5. Nhấn **Mở Excel kết quả** hoặc **Mở Web Dashboard** để xem. Kết quả nằm trong thư mục `outputs/`.
 
 Ứng dụng sẽ tự tạo các thư mục cần thiết nếu chưa có:
 
@@ -59,7 +59,15 @@ Nếu hai tệp khác tên cùng ghi một chuyến, ứng dụng dùng tệp l�
 
 **Xem lại thay đổi** trong **Cần kiểm tra → Lịch sử sửa**. Chọn dòng để xem các ô đã sửa và thời điểm lưu. Chỉ dùng **Hoàn tác lần sửa** khi có bản hợp lệ trước đó. Giữ tệp Excel nguồn để có thể đối chiếu và tính lại khi cách tính thay đổi. Với ô công thức mà ứng dụng không tính lại an toàn, hãy sửa và lưu bằng Excel rồi nhập lại.
 
-**Khi chuyển máy hoặc cập nhật**, thoát hẳn ứng dụng và sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Chép nguyên bộ vào bản mới trước lần nhập đầu tiên. Nếu ứng dụng báo không thấy kho đã dùng, dừng nhập và kiểm tra thư mục đó. Không ghép lẻ tệp giữa hai kho. Chỉ cần chép `outputs`. Tệp `outputs.ban-sua.json` nằm bên cạnh sẽ được ứng dụng tự tạo lại ở lần nhập kế tiếp.
+**Khi có bản mới**, làm ba bước. Kết quả và cài đặt được giữ nguyên.
+
+1. Thoát hẳn ứng dụng: bấm chuột phải vào biểu tượng TDR ở góc phải dưới màn hình, chọn **Thoát**.
+2. Chép `TDR_Processor.exe` mới đè lên tệp cũ, **trong đúng thư mục đang dùng**.
+3. Mở lại ứng dụng.
+
+Các bản trước 22/12/2026 ghi kết quả ngay cạnh tệp exe. Lần mở đầu, ứng dụng tự đưa kho đó vào thư mục `outputs` và báo số chuyến đã đưa. Từ đó lấy kết quả trong `outputs`. Thư mục `data_excel`, `data_csv` và tệp `tdr_master.db` cũ nằm cạnh exe vẫn còn nguyên nhưng không được cập nhật nữa.
+
+**Khi chuyển sang máy hoặc thư mục khác**, thoát hẳn ứng dụng và sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Chép nguyên bộ vào nơi mới trước lần nhập đầu tiên. Nếu ứng dụng báo không thấy kho đã dùng, dừng nhập và kiểm tra thư mục đó. Không ghép lẻ tệp giữa hai kho. Chỉ cần chép `outputs`. Tệp `outputs.ban-sua.json` nằm bên cạnh sẽ được ứng dụng tự tạo lại ở lần nhập kế tiếp.
 
 **Nếu lỡ mất thư mục `outputs`**, chọn lại các tệp Excel gốc. Ứng dụng lấy lại các ô đã sửa từ tệp `outputs.ban-sua.json`, với điều kiện Excel gốc không đổi nội dung kể từ lần sửa. Nút **Hoàn tác lần sửa** không dùng được cho các lần sửa lấy lại theo cách này. Nếu giá trị lấy lại bị sai, sửa đúng ô đó trong Excel gốc, lưu và nhập lại, rồi vào **Cần kiểm tra** chọn **Dùng Excel mới**. Nếu chuyến có thêm một Excel khác mới hơn, ứng dụng để chuyến đó trong **Cần kiểm tra** cho bạn chọn. Không xóa hoặc sửa tay tệp `outputs.ban-sua.json`.
 

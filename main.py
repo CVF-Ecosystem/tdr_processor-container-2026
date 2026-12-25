@@ -47,6 +47,7 @@ try:
     from utils.logger_setup import setup_logging, log_error_details, log_session_end  # noqa: F401
     from report_processor import ReportProcessor, include_rejections
     from utils import output_store
+    from utils.old_store import adopt
     from utils.desktop_state import DesktopState, Phase
     from utils.report_versions import formula_notice, outdated_count
     from utils.file_utils import is_file_locked, setup_project_directories
@@ -213,6 +214,9 @@ class App(ttkb.Window):  # type: ignore[misc]
         marker = self.output_dir / ".tdr-has-history"
         try:
             output_store.recover_pending(root)
+            moved = "" if marker.exists() else adopt(self.output_dir, root)
+            if moved and self.desktop_state.phase in (Phase.READY, Phase.MISSING_STORE):
+                self._publish(replace(self.desktop_state, phase=Phase.READY, message=moved))
             if (root / output_store.DATABASE).is_file():
                 if not marker.exists():
                     marker.touch(exist_ok=False)
@@ -220,7 +224,7 @@ class App(ttkb.Window):  # type: ignore[misc]
                     self._publish(DesktopState(watching=self.desktop_state.watching))
                 return True
             if not marker.exists():
-                if self.desktop_state.phase == Phase.READY:
+                if self.desktop_state.phase == Phase.READY and not moved:
                     self._publish(replace(self.desktop_state, message=(
                         "Chưa có dữ liệu. Nếu đang nâng cấp, hãy chép nguyên thư mục outputs của bản cũ trước khi nhập."
                     )))

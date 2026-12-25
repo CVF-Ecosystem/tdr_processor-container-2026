@@ -1,0 +1,122 @@
+"""A store written beside the application by releases up to 73dc052."""
+
+import sqlite3
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+import main
+from main import App
+from report_processor import ReportProcessor
+from utils import old_store, output_store
+from utils.desktop_state import DesktopState, Phase
+from utils.output_store import DATABASE, TARGETS, check_history
+
+
+@pytest.fixture
+def folder(tmp_path):
+    """The application folder of release 2c67dd9: its own files beside the EXE, outputs empty."""
+    with zipfile.ZipFile(Path(__file__).parent / "fixtures" / "store_2c67dd9.zip") as archive:
+        archive.extractall(tmp_path)
+    for path in list((tmp_path / "outputs").iterdir()):
+        path.rename(tmp_path / path.name)
+    return tmp_path
+
+
+def content(folder):
+    return {p: (folder / p).read_bytes() for p in TARGETS if (folder / p).exists()}
+
+
+def window(folder):
+    app = SimpleNamespace(output_dir=folder, desktop_state=DesktopState(), _state_listener=Mock())
+    app._publish = lambda state: App._publish(app, state)
+    return app
+
+
+def test_first_start_brings_in_the_old_store_once(folder):
+    before, app = content(folder), window(folder)
+    assert App._check_store(app)
+    assert app.desktop_state.phase == Phase.READY and "Đã đưa 3 chuyến" in app.desktop_state.message
+    assert content(folder) == before and len(check_history(folder / "outputs")[0]) == 3
+    # The reports are recognised afterwards, so nothing is counted twice.
+    proc = ReportProcessor(output_dir=folder / "outputs")
+    files = sorted((folder / "in").glob("*.xlsx"))
+    assert proc.process_tdr_files(files)["processed_count"] == 3
+    assert proc.process_tdr_files(files)["processed_count"] == 0
+    assert len(check_history(folder / "outputs")[0]) == 3
+    new = content(folder / "outputs")
+    again = window(folder)
+    assert App._check_store(again) and "Đã đưa" not in again.desktop_state.message
+    assert content(folder / "outputs") == new and content(folder) == before
+
+
+def test_removed_outputs_never_fall_back_to_the_stale_store(folder):
+    assert App._check_store(window(folder))
+    for path in content(folder / "outputs"):
+        (folder / "outputs" / path).unlink()
+    app = window(folder)
+    assert not App._check_store(app) and app.desktop_state.phase == Phase.MISSING_STORE
+
+
+def test_existing_outputs_are_never_mixed_with_the_old_store(folder):
+    ReportProcessor(output_dir=folder / "outputs").process_tdr_files([folder / "in" / "1 sach.xlsx"])
+    before = content(folder / "outputs")
+    assert old_store.adopt(folder, folder / "outputs") == ""
+    assert content(folder / "outputs") == before
+
+
+@pytest.mark.parametrize("damage", ["missing csv", "no database", "not a database"])
+def test_incomplete_old_store_is_kept_and_explained(folder, damage):
+    if damage == "missing csv":
+        (folder / "data_csv" / "qc_productivity.csv").unlink()
+    elif damage == "no database":
+        (folder / DATABASE).unlink()
+    else:
+        (folder / DATABASE).write_bytes(b"damaged" * 500)
+    before, app = content(folder), window(folder)
+    assert App._check_store(app) and app.desktop_state.message == old_store.UNREADABLE
+    assert content(folder) == before and not content(folder / "outputs")
+    result = ReportProcessor(output_dir=folder / "outputs").process_tdr_files([folder / "in" / "1 sach.xlsx"])
+    assert result["processed_count"] == 1
+
+
+def test_interrupted_copy_starts_over(folder, monkeypatch):
+    real, seen = output_store._replace, []
+
+    def stop(src, dest):
+        seen.append(dest)
+        if len(seen) == 4:
+            raise KeyboardInterrupt
+        real(src, dest)
+
+    monkeypatch.setattr(output_store, "_replace", stop)
+    with pytest.raises(KeyboardInterrupt):
+        old_store.adopt(folder, folder / "outputs")
+    monkeypatch.setattr(output_store, "_replace", real)
+    assert (folder / "outputs" / output_store.PENDING).exists()
+    app = window(folder)
+    assert App._check_store(app) and "Đã đưa 3 chuyến" in app.desktop_state.message
+    assert len(check_history(folder / "outputs")[0]) == 3
+
+
+def test_old_store_in_use_holds_imports_until_it_is_free(folder, monkeypatch):
+    writer = sqlite3.connect(folder / DATABASE)
+    writer.execute("BEGIN EXCLUSIVE")
+    app = window(folder)
+    try:
+        assert not App._check_store(app) and app.desktop_state.phase == Phase.MISSING_STORE
+    finally:
+        writer.rollback()
+        writer.close()
+    assert App._check_store(app) and app.desktop_state.phase == Phase.READY
+    assert "Đã đưa 3 chuyến" in app.desktop_state.message
+
+
+def test_new_folder_without_any_store(tmp_path):
+    app = window(tmp_path)
+    (tmp_path / "outputs").mkdir()
+    assert App._check_store(app) and "Chưa có dữ liệu" in app.desktop_state.message
+    assert not main.adopt(tmp_path, tmp_path / "outputs")
