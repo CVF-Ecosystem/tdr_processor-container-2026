@@ -51,10 +51,25 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# Only local times and fixed UTC are used. These 1,200 time-zone files would be
+# unpacked and virus-scanned at every start.
+a.datas = [
+    item for item in a.datas
+    if not item[0].replace('\\', '/').startswith(('_tcl_data/tzdata/', 'pytz/zoneinfo/', 'tzdata/zoneinfo/'))
+]
 pyz = PYZ(a.pure)
+# Shown by the bootloader while the application is still unpacking.
+splash = Splash(
+    'desktop_ui/splash.png',
+    binaries=a.binaries,
+    datas=a.datas,
+    always_on_top=False,
+)
 
 exe = EXE(
     pyz,
+    splash,
+    splash.binaries,
     a.scripts,
     a.binaries,
     a.datas,

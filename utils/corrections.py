@@ -47,6 +47,11 @@ def remember_import(root, scanned, rejected, identities, *, reports=(), new_repo
                 conn.execute("CREATE TABLE IF NOT EXISTS last_batch(id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
                 previous = conn.execute("SELECT data FROM last_batch WHERE id=1").fetchone()
                 sequence = (json.loads(previous[0]).get("sequence", 0) if previous else 0) + 1
+                # A report folder copied to another place leaves rows pointing at the old one.
+                for path, sha in scanned.items():
+                    for (old,) in conn.execute("SELECT path FROM inputs WHERE sha=?", (sha,)).fetchall() if sha else ():
+                        if old.casefold() != str(path.resolve()).casefold() and not Path(old).is_file():
+                            conn.execute("DELETE FROM inputs WHERE path=?", (old,))
                 conn.executemany("INSERT OR REPLACE INTO inputs VALUES(?,?,?,?,?,?)", [
                     (str(path.resolve()), scanned.get(path), rejected.get(path, ""),
                      *(identities.get(path, ("", "")) if path in rejected else ("", "")), sequence)

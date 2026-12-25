@@ -120,3 +120,19 @@ def test_new_folder_without_any_store(tmp_path):
     (tmp_path / "outputs").mkdir()
     assert App._check_store(app) and "Chưa có dữ liệu" in app.desktop_state.message
     assert not main.adopt(tmp_path, tmp_path / "outputs")
+
+
+def test_copied_folder_lists_a_held_report_once_at_its_new_place(folder):
+    from utils.corrections import list_issues
+    old, new = folder / "in", folder / "new place"
+    (old / "4 legacy.xls").write_bytes(bytes.fromhex("d0cf11e0a1b11ae1") + bytes(512))
+    proc = ReportProcessor(output_dir=folder / "outputs")
+    proc.process_tdr_files([old / "4 legacy.xls"])
+    old.rename(new)
+    assert [Path(row["path"]).parent for row in list_issues(folder / "outputs")] == [old]
+    proc.process_tdr_files([new / "4 legacy.xls"])
+    assert [Path(row["path"]).parent for row in list_issues(folder / "outputs")] == [new]
+    # A second file that still exists keeps its own line.
+    (new / "5 copy.xls").write_bytes((new / "4 legacy.xls").read_bytes())
+    proc.process_tdr_files([new / "5 copy.xls"])
+    assert len(list_issues(folder / "outputs")) == 2

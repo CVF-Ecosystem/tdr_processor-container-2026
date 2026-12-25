@@ -59,6 +59,7 @@ class DashboardProcess:
         # Keep the same PyInstaller environment so a one-file child uses the
         # parent's extracted files and the Popen handle tracks the server.
         env.pop("PYINSTALLER_RESET_ENVIRONMENT", None)
+        env["PYINSTALLER_SUPPRESS_SPLASH_SCREEN"] = "1"
         self._process = subprocess.Popen(
             command,
             cwd=self.work_dir,

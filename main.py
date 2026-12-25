@@ -1161,6 +1161,19 @@ class App(ttkb.Window):  # type: ignore[misc]
                                 hide, self._force_destroy)
 
 
+def _close_splash(app) -> None:
+    """Take down the packaged start-up picture once the window can be seen."""
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        import pyi_splash  # type: ignore[import-not-found]
+
+        app.update()
+        pyi_splash.close()
+    except (ImportError, RuntimeError, OSError):
+        logging.debug("Không có hình chờ khi mở ứng dụng.")
+
+
 def _run_dashboard_server() -> None:
     import dashboard_api
 
@@ -1175,4 +1188,5 @@ if __name__ == "__main__":
     # Đảm bảo các thư mục cần thiết tồn tại trước khi khởi tạo App
     if setup_project_directories(Path.cwd(), REQUIRED_DIRS):
         app = App()
+        _close_splash(app)
         app.mainloop()
