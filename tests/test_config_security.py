@@ -322,7 +322,7 @@ class TestConfigurationBackwardCompatibility:
 
         assert APP_TITLE == "TDR Processor"
         assert (
-            APP_VERSION == "3.2.0"
+            APP_VERSION == "3.2.1"
         )  # canonical version defined in config.ApplicationConfig
 
     def test_get_config_function_works(self):

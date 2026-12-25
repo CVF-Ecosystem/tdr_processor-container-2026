@@ -1,6 +1,6 @@
 # Hướng Dẫn Sử Dụng TDR Processor
 
-**Phiên bản ứng dụng:** v3.2.0  
+**Phiên bản ứng dụng:** v3.2.1  
 **Cập nhật:** 25/12/2026  
 **Đối tượng:** Người dùng cuối vận hành xử lý file TDR
 
@@ -65,7 +65,9 @@ Nếu hai tệp khác tên cùng ghi một chuyến, ứng dụng dùng tệp l�
 2. Chép `TDR_Processor.exe` mới đè lên tệp cũ, **trong đúng thư mục đang dùng**.
 3. Mở lại ứng dụng.
 
-Các bản trước 22/12/2026 ghi kết quả ngay cạnh tệp exe. Lần mở đầu, ứng dụng tự đưa kho đó vào thư mục `outputs` và báo số chuyến đã đưa. Từ đó lấy kết quả trong `outputs`. Thư mục `data_excel`, `data_csv` và tệp `tdr_master.db` cũ nằm cạnh exe vẫn còn nguyên nhưng không được cập nhật nữa.
+Các bản trước 22/12/2026 ghi kết quả ngay cạnh tệp exe. Lần mở đầu, ứng dụng tự đưa kho đó vào thư mục `outputs` và báo số chuyến đã đưa. Từ đó lấy kết quả trong `outputs`. Thư mục `data_excel`, `data_csv` và tệp `tdr_master.db` cũ nằm cạnh exe vẫn còn nguyên nhưng không được cập nhật nữa. Nếu có tệp Excel hoặc Power BI đang lấy số từ `data_csv` cũ, đổi đường dẫn sang `outputs/data_csv`.
+
+Nếu sau đó bạn lại nhập bằng bản cũ, bản mới báo số chuyến còn nằm ở kho cũ mỗi lần mở. Chọn lại các tệp Excel gốc của những chuyến đó để nhập.
 
 **Khi chuyển sang máy hoặc thư mục khác**, thoát hẳn ứng dụng và sao lưu nguyên thư mục `outputs`, gồm cả tệp ẩn. Chép nguyên bộ vào nơi mới trước lần nhập đầu tiên. Nếu ứng dụng báo không thấy kho đã dùng, dừng nhập và kiểm tra thư mục đó. Không ghép lẻ tệp giữa hai kho. Chỉ cần chép `outputs`. Tệp `outputs.ban-sua.json` nằm bên cạnh sẽ được ứng dụng tự tạo lại ở lần nhập kế tiếp.
 
@@ -251,8 +253,8 @@ Trong GUI:
 
 1. Mở **Cài đặt**.
 2. Nhập SMTP server, port, email/user và password.
-3. Nhấn **Test Connection** để kiểm tra.
-4. Nhấn **Save Credentials** để lưu.
+3. Nhấn **Gửi thử** để kiểm tra. Nút này chỉ thử đăng nhập máy chủ thư, chưa gửi thư nào.
+4. Nhấn **Lưu**.
 
 Password không được lưu trực tiếp vào file `.env` hoặc file cấu hình thường.
 
@@ -299,13 +301,13 @@ tdr_processor/
 
 | Hiện tượng | Cách xử lý |
 |---|---|
-| Không mở được file Excel | Đóng Excel nếu file đang mở, kiểm tra file đúng `.xlsx`/`.xls` |
+| Không mở được file Excel | Đóng Excel nếu file đang mở, kiểm tra file đúng `.xlsx` (tệp `.xls` phải lưu lại thành `.xlsx`) |
 | Dashboard không có dữ liệu | Chạy xử lý TDR trước, kiểm tra `outputs/data_csv/` hoặc `outputs/tdr_master.db` |
 | Dashboard hỏi token | Đóng dashboard/server cũ, mở lại từ GUI hoặc file exe. Token chỉ cần khi kỹ thuật chạy thủ công `dashboard_api.py` |
 | Power BI không cập nhật | Refresh dữ liệu và kiểm tra đường dẫn `outputs/data_csv/` |
 | File bị bỏ qua | Mở `outputs/skipped_files_log.xlsx` để xem lý do |
 | ATB/ATD hoặc mốc vận hành sai năm | Ứng dụng sẽ bỏ qua toàn bộ file, hiện cảnh báo và ghi rõ cột/giá trị sai trong `outputs/skipped_files_log.xlsx` |
-| Không gửi được email | Kiểm tra SMTP/port/mạng, dùng **Test Connection** trong Settings |
+| Không gửi được email | Kiểm tra SMTP/port/mạng, dùng **Gửi thử** trong **Cài đặt** |
 
 ---
 
