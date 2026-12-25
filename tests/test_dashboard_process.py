@@ -42,7 +42,7 @@ def test_launch_reuse_stop_and_restart_owned_dashboard(work_dir):
         _wait_until_ready(dashboard)
         connection.request("GET", "/")
         response = connection.getresponse()
-        assert response.status == 200
+        assert (response.status, response.headers["Location"]) == (302, "/moi/")
         response.read()
         connection.close()
 

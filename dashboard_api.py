@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, jsonify, redirect, request, send_from_directory
 
 from config import APP_VERSION, FORMULA_VERSION, FORMULA_VERSION_COL, OP_GRAND_TOTAL, OP_TOTAL_DIS, OP_TOTAL_LOAD
 from utils.vessel_breaks import valid_net_series
@@ -830,6 +830,13 @@ def _build_feed(
 # ─── Routes ───────────────────────────────────────────────────────────────────
 @app.route("/")
 def index():
+    """Open the current pages. Saved addresses keep their tab and filters."""
+    query = request.query_string.decode("ascii", "ignore")
+    return redirect("/moi/" + (f"?{query}" if query else ""))
+
+
+@app.route("/cu")
+def old_dashboard():
     return send_from_directory(APP_DIR, "dashboard.html")
 
 

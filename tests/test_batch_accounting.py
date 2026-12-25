@@ -130,4 +130,4 @@ def test_cli_legacy_xls(tmp_path):
         capture_output=True, text=True,
     )
     assert run.returncode == 1
-    assert "Legacy XLS" in run.stderr
+    assert "(.xls)" in run.stderr

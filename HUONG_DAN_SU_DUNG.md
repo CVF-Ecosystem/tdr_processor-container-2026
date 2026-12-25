@@ -161,11 +161,11 @@ Nhấn nút **Mở Web Dashboard** trong ứng dụng. Ứng dụng sẽ:
 
 Người dùng cuối không cần nhập token khi mở dashboard từ GUI hoặc từ file exe.
 
-### Xem thử bảy trang mới
+### Bảy trang của Web Dashboard
 
-Trong bản chạy từ mã nguồn đã cập nhật, mở **Mở Web Dashboard** như trên. Ngay trong thẻ đó, giữ nguyên tên máy và cổng, thay phần sau cổng bằng `/moi/` rồi nhấn Enter. Ví dụ, từ `http://127.0.0.1:8503/` mở `http://127.0.0.1:8503/moi/`. Để quay lại, dùng `/`. Không chép mã truy cập vào đường dẫn.
+Nút **Mở Web Dashboard** mở thẳng các trang này, không cần Internet. Địa chỉ đã lưu từ trước vẫn mở đúng trang. Muốn xem giao diện cũ, vào **Hệ thống** rồi chọn liên kết sang Dashboard cũ. Giao diện cũ cần Internet.
 
-- Bản mới có Tổng quan, Tàu, Năng suất QC, Ngưng làm hàng, Hàng hóa, Kế hoạch cầu bến và Hệ thống.
+- Có Tổng quan, Tàu, Năng suất QC, Ngưng làm hàng, Hàng hóa, Kế hoạch cầu bến và Hệ thống.
 - **Báo cáo vừa nhập** cho biết lần nhập gần nhất. **Chuyến cần kiểm tra** tách tệp chưa tính khỏi chuyến đã nhập nhưng còn cảnh báo.
 - Tổng giờ ngưng từng tàu lấy từ báo cáo. Phân tích nguyên nhân chỉ dùng các khoảng ngưng đọc được, nên hai số có thể khác nhau. Mở chuyến có cảnh báo để đối chiếu.
 - Kho cũ có thể chưa lưu chi tiết giờ ngưng. Với tệp chưa sửa trong ứng dụng, chọn đúng Excel gốc và nhập lại để tính lại và bổ sung. Nếu Excel đã được sửa, số trong Excel thay số cũ. Giữ bản sửa nếu đã sửa trực tiếp trong ứng dụng. Không xóa kho để nhập lại.

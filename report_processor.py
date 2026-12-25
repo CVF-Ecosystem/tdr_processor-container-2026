@@ -98,7 +98,10 @@ class ReportProcessor:
             elif filepath.suffix.lower() == ".xls":
                 with filepath.open("rb") as stream:
                     if stream.read(4) != bytes.fromhex("504b0304"):
-                        self.last_processing_error = "Legacy XLS format. Save as XLSX before importing."
+                        self.last_processing_error = (
+                            "Tệp Excel kiểu cũ (.xls). Mở bằng Excel, chọn Lưu thành (Save As) "
+                            "kiểu .xlsx rồi nhập lại."
+                        )
                         return False
                     stream.seek(0)
                     wb = openpyxl.load_workbook(stream, data_only=True)

@@ -41,8 +41,12 @@ def test_new_route_and_original_dashboard(tmp_path, configure):
     client, read = configure(tmp_path)
     assert client.get("/moi").status_code in (301, 302, 308)
     assert b"connection.js" in client.get("/moi/").data
-    assert b"connection.js" not in client.get("/").data
-    assert client.get("/").status_code == 200
+    root = client.get("/")
+    assert (root.status_code, root.headers["Location"]) == (302, "/moi/")
+    saved = client.get("/?tab=operators&vessel=DEMO%20A%26B")
+    assert saved.headers["Location"] == "/moi/?tab=operators&vessel=DEMO%20A%26B"
+    old = client.get("/cu")
+    assert old.status_code == 200 and b"connection.js" not in old.data
     assert client.get("/moi/connection.js").status_code == 200
     assert client.get("/moi/../config.py").status_code == 404
     assert client.get("/api/data").status_code == 401

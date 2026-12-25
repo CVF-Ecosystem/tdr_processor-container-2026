@@ -6,7 +6,7 @@ python -B may_chu.py [cổng] [mau | lon | kho | lo | http://127.0.0.1:CỔNG] [
   kho   như lon, thêm các ca khó
   lo    một lần nhập năm tệp: ba chuyến vào số liệu, hai báo cáo chưa vào
   http  chuyển /api/data sang máy chủ thật đang chạy trên máy này
-Trang mới: /moi/   Trang cũ: /   Đổi tình trạng khi chạy: /thu?tt=ok | 503 | 401 | 500 | khongcalls | trong | hong | moi | cham
+Trang mới: /moi/   Trang cũ: /cu   Đổi tình trạng khi chạy: /thu?tt=ok | 503 | 401 | 500 | khongcalls | trong | hong | moi | cham
 
 Dữ liệu trong du_lieu/ hoàn toàn tự tạo. lon và kho sinh từ du_lieu/du-lieu.js bằng du_lieu/sinh_lai.py.
 """
@@ -98,7 +98,7 @@ class Page(SimpleHTTPRequestHandler):
             return self.reply(200, json.dumps(s.data, ensure_ascii=False))
         if u.path == "/api/data":
             return self.data()
-        if u.path == "/":
+        if u.path == "/cu":
             return self.file(REPO / "dashboard.html")
         for head, folder in (
             ("/moi/", REPO / "dashboard_web"),

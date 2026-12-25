@@ -603,7 +603,7 @@ def other(p):
         ),
         r.text(".facts"),
     )
-    r.ok("lối sang Dashboard cũ còn", pg.locator(".facts a[href='/']").count() == 1)
+    r.ok("lối sang Dashboard cũ còn", pg.locator(".facts a[href='/cu']").count() == 1)
     r.click(".facts [data-act=todo]")
     r.ok("Hệ thống mở danh sách cần kiểm tra", pg.locator(".drawer .item").count() == 7)
     pg.keyboard.press("Escape")
